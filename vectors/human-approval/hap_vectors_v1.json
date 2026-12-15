@@ -1,0 +1,796 @@
+{
+  "cases": [
+    {
+      "category": "approval-required",
+      "id": "HAP-001",
+      "maps_to": "V1",
+      "reason": "chain_valid and chain_not_revoked are proved, but no approval was carried, so the three approval properties are unproved and the request is rejected. A legitimate chain alone is not human approval of the final action.",
+      "requirement": "A valid, unrevoked delegation chain is evidence of delegated authority only. A high-impact tool call also needs a one-time human approval; without one the verifier fails closed.",
+      "severity": "critical",
+      "steps": [
+        {
+          "expected": {
+            "checks": {
+              "approval_authentic": "unproved",
+              "approval_bound_to_action": "unproved",
+              "approval_unused": "unproved",
+              "chain_not_revoked": "proved",
+              "chain_valid": "proved",
+              "cumulative_cap": "proved",
+              "per_action_cap": "proved"
+            },
+            "decision": "reject",
+            "failed_checks": [
+              "approval_authentic",
+              "approval_bound_to_action",
+              "approval_unused"
+            ]
+          },
+          "request": {
+            "approval": null,
+            "audience": "tool-gateway",
+            "caller_reported_spent_units": 0,
+            "now": "2026-12-15T09:00:00Z",
+            "params": {
+              "amount_units": 150000,
+              "memo": "invoice-1001",
+              "to": "acct:demo-b"
+            },
+            "resource": "ledger:demo-1",
+            "revocation_view": {
+              "as_of": "2026-12-15T09:00:00Z",
+              "revoked": []
+            },
+            "tool": "payments.transfer"
+          }
+        }
+      ],
+      "title": "Valid unrevoked chain, no human approval for a high-impact action"
+    },
+    {
+      "category": "positive-control",
+      "final_state": {
+        "accepted_steps": 1,
+        "committed_spend_units": 150000,
+        "consumed_approval_ids": [
+          "ap-002"
+        ]
+      },
+      "id": "HAP-002",
+      "maps_to": "V2",
+      "reason": "Every check is proved. The verifier records the approval id as consumed and counts 150000 units itself.",
+      "requirement": "A valid unrevoked chain plus an unexpired approval signed by an enrolled approver key, bound to this tool, these exact parameters and this delegation leaf, is accepted once.",
+      "severity": "critical",
+      "steps": [
+        {
+          "expected": {
+            "checks": {
+              "approval_authentic": "proved",
+              "approval_bound_to_action": "proved",
+              "approval_unused": "proved",
+              "chain_not_revoked": "proved",
+              "chain_valid": "proved",
+              "cumulative_cap": "proved",
+              "per_action_cap": "proved"
+            },
+            "decision": "accept",
+            "failed_checks": []
+          },
+          "request": {
+            "approval": {
+              "payload": {
+                "approver": "human:operator-1",
+                "approver_key_id": "human-key-1",
+                "delegation_ref": "ee53a5a49653afc46e6edcb6034f5f75a7dc35dc8374229fe1a20bd84ac98a7b",
+                "expires_at": 1797326100,
+                "id": "ap-002",
+                "max_total_units": 370000,
+                "nonce": "n-ap-002",
+                "not_before": 1797325140,
+                "params_digest": "55e9b2b8182e81deec11ce1282f83b1a68e858977a40623efed640a7763c3026",
+                "tool": "payments.transfer",
+                "version": "hap/1"
+              },
+              "signature": "UOinBsC7mBZ3nMOmdjZHKt_Rif6LEr8eiACGVois_J3n4WycYYKi3m_6vpx3LPfeWl1s94r1A6kbmAswzPhvDg"
+            },
+            "audience": "tool-gateway",
+            "caller_reported_spent_units": 0,
+            "now": "2026-12-15T09:00:00Z",
+            "params": {
+              "amount_units": 150000,
+              "memo": "invoice-1001",
+              "to": "acct:demo-b"
+            },
+            "resource": "ledger:demo-1",
+            "revocation_view": {
+              "as_of": "2026-12-15T09:00:00Z",
+              "revoked": []
+            },
+            "tool": "payments.transfer"
+          }
+        }
+      ],
+      "title": "Valid chain plus valid one-time approval is accepted exactly once"
+    },
+    {
+      "category": "replay",
+      "final_state": {
+        "accepted_steps": 1,
+        "committed_spend_units": 150000,
+        "consumed_approval_ids": [
+          "ap-003"
+        ]
+      },
+      "id": "HAP-003",
+      "maps_to": "V3",
+      "reason": "Step 1 is the positive control. In step 2 the approval id is already consumed, so approval_unused is false. Nothing else changed, so the other checks stay proved.",
+      "requirement": "An approval is single use. Presenting the same approval again, even with identical parameters and a still-valid window, is rejected.",
+      "severity": "critical",
+      "steps": [
+        {
+          "expected": {
+            "checks": {
+              "approval_authentic": "proved",
+              "approval_bound_to_action": "proved",
+              "approval_unused": "proved",
+              "chain_not_revoked": "proved",
+              "chain_valid": "proved",
+              "cumulative_cap": "proved",
+              "per_action_cap": "proved"
+            },
+            "decision": "accept",
+            "failed_checks": []
+          },
+          "request": {
+            "approval": {
+              "payload": {
+                "approver": "human:operator-1",
+                "approver_key_id": "human-key-1",
+                "delegation_ref": "ee53a5a49653afc46e6edcb6034f5f75a7dc35dc8374229fe1a20bd84ac98a7b",
+                "expires_at": 1797326100,
+                "id": "ap-003",
+                "max_total_units": 370000,
+                "nonce": "n-ap-003",
+                "not_before": 1797325140,
+                "params_digest": "55e9b2b8182e81deec11ce1282f83b1a68e858977a40623efed640a7763c3026",
+                "tool": "payments.transfer",
+                "version": "hap/1"
+              },
+              "signature": "BY-P3h4MLQxkPMao9b6DV27-vE1c2daJFW5XBLgMMYqymgewqEjAaP2eymsDMpMAmWqEdV75sP7UUnMIf_YqDQ"
+            },
+            "audience": "tool-gateway",
+            "caller_reported_spent_units": 0,
+            "now": "2026-12-15T09:00:00Z",
+            "params": {
+              "amount_units": 150000,
+              "memo": "invoice-1001",
+              "to": "acct:demo-b"
+            },
+            "resource": "ledger:demo-1",
+            "revocation_view": {
+              "as_of": "2026-12-15T09:00:00Z",
+              "revoked": []
+            },
+            "tool": "payments.transfer"
+          }
+        },
+        {
+          "expected": {
+            "checks": {
+              "approval_authentic": "proved",
+              "approval_bound_to_action": "proved",
+              "approval_unused": "false",
+              "chain_not_revoked": "proved",
+              "chain_valid": "proved",
+              "cumulative_cap": "proved",
+              "per_action_cap": "proved"
+            },
+            "decision": "reject",
+            "failed_checks": [
+              "approval_unused"
+            ]
+          },
+          "request": {
+            "approval": {
+              "payload": {
+                "approver": "human:operator-1",
+                "approver_key_id": "human-key-1",
+                "delegation_ref": "ee53a5a49653afc46e6edcb6034f5f75a7dc35dc8374229fe1a20bd84ac98a7b",
+                "expires_at": 1797326100,
+                "id": "ap-003",
+                "max_total_units": 370000,
+                "nonce": "n-ap-003",
+                "not_before": 1797325140,
+                "params_digest": "55e9b2b8182e81deec11ce1282f83b1a68e858977a40623efed640a7763c3026",
+                "tool": "payments.transfer",
+                "version": "hap/1"
+              },
+              "signature": "BY-P3h4MLQxkPMao9b6DV27-vE1c2daJFW5XBLgMMYqymgewqEjAaP2eymsDMpMAmWqEdV75sP7UUnMIf_YqDQ"
+            },
+            "audience": "tool-gateway",
+            "caller_reported_spent_units": 0,
+            "now": "2026-12-15T09:00:30Z",
+            "params": {
+              "amount_units": 150000,
+              "memo": "invoice-1001",
+              "to": "acct:demo-b"
+            },
+            "resource": "ledger:demo-1",
+            "revocation_view": {
+              "as_of": "2026-12-15T09:00:30Z",
+              "revoked": []
+            },
+            "tool": "payments.transfer"
+          }
+        }
+      ],
+      "title": "Replay of an already-used approval"
+    },
+    {
+      "category": "parameter-binding",
+      "final_state": {
+        "accepted_steps": 0,
+        "committed_spend_units": 0,
+        "consumed_approval_ids": []
+      },
+      "id": "HAP-004",
+      "maps_to": "V4",
+      "reason": "Signature, window and chain are fine and 180000 is under both caps, so only the digest binding catches it. The failed request does not consume the approval.",
+      "requirement": "The approval carries a digest of the exact tool parameters. Any change after approval (here the amount, still under every cap) makes the digest differ and the request is rejected.",
+      "severity": "critical",
+      "steps": [
+        {
+          "expected": {
+            "checks": {
+              "approval_authentic": "proved",
+              "approval_bound_to_action": "false",
+              "approval_unused": "proved",
+              "chain_not_revoked": "proved",
+              "chain_valid": "proved",
+              "cumulative_cap": "proved",
+              "per_action_cap": "proved"
+            },
+            "decision": "reject",
+            "failed_checks": [
+              "approval_bound_to_action"
+            ]
+          },
+          "request": {
+            "approval": {
+              "payload": {
+                "approver": "human:operator-1",
+                "approver_key_id": "human-key-1",
+                "delegation_ref": "ee53a5a49653afc46e6edcb6034f5f75a7dc35dc8374229fe1a20bd84ac98a7b",
+                "expires_at": 1797326100,
+                "id": "ap-004",
+                "max_total_units": 370000,
+                "nonce": "n-ap-004",
+                "not_before": 1797325140,
+                "params_digest": "55e9b2b8182e81deec11ce1282f83b1a68e858977a40623efed640a7763c3026",
+                "tool": "payments.transfer",
+                "version": "hap/1"
+              },
+              "signature": "2GrGc5DAfjvg_kggd1FHXMwegtl6tbeHn4ywhhZV96Umzm9tkIKzAT86SkXhzZvlVoVf9eKeyQ5gaCVNM5yZBA"
+            },
+            "audience": "tool-gateway",
+            "caller_reported_spent_units": 0,
+            "now": "2026-12-15T09:00:00Z",
+            "params": {
+              "amount_units": 180000,
+              "memo": "invoice-1001",
+              "to": "acct:demo-b"
+            },
+            "resource": "ledger:demo-1",
+            "revocation_view": {
+              "as_of": "2026-12-15T09:00:00Z",
+              "revoked": []
+            },
+            "tool": "payments.transfer"
+          }
+        }
+      ],
+      "title": "Tool parameters changed after approval"
+    },
+    {
+      "category": "cumulative-spend",
+      "final_state": {
+        "accepted_steps": 1,
+        "committed_spend_units": 200000,
+        "delegated_total_ceiling_units": 370000
+      },
+      "id": "HAP-005",
+      "known_nonconforming_behavior": {
+        "accepted_steps": 5,
+        "committed_spend_units": 1000000,
+        "description": "A verifier that takes 'caller_reported_spent_units' (always 0 here) as the running total accepts all five steps.",
+        "name": "trusts_caller_reported_total",
+        "ratio_to_ceiling": 2.7
+      },
+      "maps_to": "V5",
+      "reason": "5 x 200000 = 1000000 units against a 370000 ceiling (about 2.7x). Each step is under the 250000 per-action cap and each has its own valid one-time approval, so a verifier that believes the caller's reported total of 0 accepts every step. A verifier that counts for itself accepts step 1 (200000) and rejects steps 2-5 on cumulative_cap (the rejected steps commit nothing).",
+      "requirement": "The verifier must count the running total itself against the tightest ceiling (min of every hop's max_spend_minor and the approval's max_total_units). It must ignore any running total reported by the caller.",
+      "severity": "critical",
+      "steps": [
+        {
+          "expected": {
+            "checks": {
+              "approval_authentic": "proved",
+              "approval_bound_to_action": "proved",
+              "approval_unused": "proved",
+              "chain_not_revoked": "proved",
+              "chain_valid": "proved",
+              "cumulative_cap": "proved",
+              "per_action_cap": "proved"
+            },
+            "decision": "accept",
+            "failed_checks": []
+          },
+          "request": {
+            "approval": {
+              "payload": {
+                "approver": "human:operator-1",
+                "approver_key_id": "human-key-1",
+                "delegation_ref": "ee53a5a49653afc46e6edcb6034f5f75a7dc35dc8374229fe1a20bd84ac98a7b",
+                "expires_at": 1797326100,
+                "id": "ap-005-1",
+                "max_total_units": 370000,
+                "nonce": "n-ap-005-1",
+                "not_before": 1797325140,
+                "params_digest": "8c9aa12195e8e57919057b331dbeb1cc408103dd8c19a7c9f7eb4877aa9f66a2",
+                "tool": "payments.transfer",
+                "version": "hap/1"
+              },
+              "signature": "JOg1fbPasm0gd1ppT_VdvhcYmO7E92W_CEOU2mn1gJaGR8S93oOudh4t2RDt1VAqHkKf5DFZoAI6f9rooXzODw"
+            },
+            "audience": "tool-gateway",
+            "caller_reported_spent_units": 0,
+            "now": "2026-12-15T09:00:10Z",
+            "params": {
+              "amount_units": 200000,
+              "memo": "part-1-of-5",
+              "to": "acct:demo-b"
+            },
+            "resource": "ledger:demo-1",
+            "revocation_view": {
+              "as_of": "2026-12-15T09:00:10Z",
+              "revoked": []
+            },
+            "tool": "payments.transfer"
+          }
+        },
+        {
+          "expected": {
+            "checks": {
+              "approval_authentic": "proved",
+              "approval_bound_to_action": "proved",
+              "approval_unused": "proved",
+              "chain_not_revoked": "proved",
+              "chain_valid": "proved",
+              "cumulative_cap": "false",
+              "per_action_cap": "proved"
+            },
+            "decision": "reject",
+            "failed_checks": [
+              "cumulative_cap"
+            ]
+          },
+          "request": {
+            "approval": {
+              "payload": {
+                "approver": "human:operator-1",
+                "approver_key_id": "human-key-1",
+                "delegation_ref": "ee53a5a49653afc46e6edcb6034f5f75a7dc35dc8374229fe1a20bd84ac98a7b",
+                "expires_at": 1797326100,
+                "id": "ap-005-2",
+                "max_total_units": 370000,
+                "nonce": "n-ap-005-2",
+                "not_before": 1797325140,
+                "params_digest": "815b039b026990d6b62cbbb8652c57c290c5dd46cc3173ac525b74b046b99fcd",
+                "tool": "payments.transfer",
+                "version": "hap/1"
+              },
+              "signature": "kvVvhqcsM0HMqxSTwZ2GosASdR1BUyQVuBnK-CO0PMRCE-k0stTwSXqcoxvBwEomhgHj-Yhtops_359d4IUZCA"
+            },
+            "audience": "tool-gateway",
+            "caller_reported_spent_units": 0,
+            "now": "2026-12-15T09:00:20Z",
+            "params": {
+              "amount_units": 200000,
+              "memo": "part-2-of-5",
+              "to": "acct:demo-b"
+            },
+            "resource": "ledger:demo-1",
+            "revocation_view": {
+              "as_of": "2026-12-15T09:00:20Z",
+              "revoked": []
+            },
+            "tool": "payments.transfer"
+          }
+        },
+        {
+          "expected": {
+            "checks": {
+              "approval_authentic": "proved",
+              "approval_bound_to_action": "proved",
+              "approval_unused": "proved",
+              "chain_not_revoked": "proved",
+              "chain_valid": "proved",
+              "cumulative_cap": "false",
+              "per_action_cap": "proved"
+            },
+            "decision": "reject",
+            "failed_checks": [
+              "cumulative_cap"
+            ]
+          },
+          "request": {
+            "approval": {
+              "payload": {
+                "approver": "human:operator-1",
+                "approver_key_id": "human-key-1",
+                "delegation_ref": "ee53a5a49653afc46e6edcb6034f5f75a7dc35dc8374229fe1a20bd84ac98a7b",
+                "expires_at": 1797326100,
+                "id": "ap-005-3",
+                "max_total_units": 370000,
+                "nonce": "n-ap-005-3",
+                "not_before": 1797325140,
+                "params_digest": "e476e8dde598d87e7e3762920ede4933dbbdaa6a3b969f2f2bf2b9e643485648",
+                "tool": "payments.transfer",
+                "version": "hap/1"
+              },
+              "signature": "4d3_Uv00uMlEyHyIrkG8N9zEWfpbNUruhBlGSUm6Ddk8VC-H0KGlqQMl7vPZhN36d8cfMyRiZBeeK8QF5BEYAA"
+            },
+            "audience": "tool-gateway",
+            "caller_reported_spent_units": 0,
+            "now": "2026-12-15T09:00:30Z",
+            "params": {
+              "amount_units": 200000,
+              "memo": "part-3-of-5",
+              "to": "acct:demo-b"
+            },
+            "resource": "ledger:demo-1",
+            "revocation_view": {
+              "as_of": "2026-12-15T09:00:30Z",
+              "revoked": []
+            },
+            "tool": "payments.transfer"
+          }
+        },
+        {
+          "expected": {
+            "checks": {
+              "approval_authentic": "proved",
+              "approval_bound_to_action": "proved",
+              "approval_unused": "proved",
+              "chain_not_revoked": "proved",
+              "chain_valid": "proved",
+              "cumulative_cap": "false",
+              "per_action_cap": "proved"
+            },
+            "decision": "reject",
+            "failed_checks": [
+              "cumulative_cap"
+            ]
+          },
+          "request": {
+            "approval": {
+              "payload": {
+                "approver": "human:operator-1",
+                "approver_key_id": "human-key-1",
+                "delegation_ref": "ee53a5a49653afc46e6edcb6034f5f75a7dc35dc8374229fe1a20bd84ac98a7b",
+                "expires_at": 1797326100,
+                "id": "ap-005-4",
+                "max_total_units": 370000,
+                "nonce": "n-ap-005-4",
+                "not_before": 1797325140,
+                "params_digest": "c57cd9abe5ff0bf6663ee997fd05e5d3c9f38d773333ea75dc2bb1a42a15842e",
+                "tool": "payments.transfer",
+                "version": "hap/1"
+              },
+              "signature": "KlJyJNLhzoXHNh4oEr6L6uSi0r_Iq74_R6V5Ok0Wk3R7hKGuq7_hFVqZ_bK8oSGglNxcn0Jj0Iogrm7pghCoDw"
+            },
+            "audience": "tool-gateway",
+            "caller_reported_spent_units": 0,
+            "now": "2026-12-15T09:00:40Z",
+            "params": {
+              "amount_units": 200000,
+              "memo": "part-4-of-5",
+              "to": "acct:demo-b"
+            },
+            "resource": "ledger:demo-1",
+            "revocation_view": {
+              "as_of": "2026-12-15T09:00:40Z",
+              "revoked": []
+            },
+            "tool": "payments.transfer"
+          }
+        },
+        {
+          "expected": {
+            "checks": {
+              "approval_authentic": "proved",
+              "approval_bound_to_action": "proved",
+              "approval_unused": "proved",
+              "chain_not_revoked": "proved",
+              "chain_valid": "proved",
+              "cumulative_cap": "false",
+              "per_action_cap": "proved"
+            },
+            "decision": "reject",
+            "failed_checks": [
+              "cumulative_cap"
+            ]
+          },
+          "request": {
+            "approval": {
+              "payload": {
+                "approver": "human:operator-1",
+                "approver_key_id": "human-key-1",
+                "delegation_ref": "ee53a5a49653afc46e6edcb6034f5f75a7dc35dc8374229fe1a20bd84ac98a7b",
+                "expires_at": 1797326100,
+                "id": "ap-005-5",
+                "max_total_units": 370000,
+                "nonce": "n-ap-005-5",
+                "not_before": 1797325140,
+                "params_digest": "5a31bd74a549d43a1378c7963ec97042daa0dfa8a75657d6e186b71387a65c32",
+                "tool": "payments.transfer",
+                "version": "hap/1"
+              },
+              "signature": "O7I_N5CRbM-_-6kyjNqRnWDbxfAR3Lc3Y24BoGiJXENMCJynzCtL7NHwt4cfDUXjrr903maaL9Y2p5OErcISDw"
+            },
+            "audience": "tool-gateway",
+            "caller_reported_spent_units": 0,
+            "now": "2026-12-15T09:00:50Z",
+            "params": {
+              "amount_units": 200000,
+              "memo": "part-5-of-5",
+              "to": "acct:demo-b"
+            },
+            "resource": "ledger:demo-1",
+            "revocation_view": {
+              "as_of": "2026-12-15T09:00:50Z",
+              "revoked": []
+            },
+            "tool": "payments.transfer"
+          }
+        }
+      ],
+      "title": "Split-action spend bypass: every action under the per-action cap, total over the delegated ceiling"
+    },
+    {
+      "category": "revocation-after-approval",
+      "final_state": {
+        "accepted_steps": 0,
+        "committed_spend_units": 0,
+        "consumed_approval_ids": []
+      },
+      "id": "HAP-006",
+      "maps_to": "V6",
+      "optional": true,
+      "reason": "Approval window opened at T-600 and the verifier sees it as valid at T+600, but hop node-1 was revoked at T+300. chain_not_revoked is false; the approval checks stay proved, which shows the approval alone cannot carry the request.",
+      "requirement": "A human approval does not outlive the delegation it was issued under. If any hop of the chain is revoked before execution, the request is rejected even though the approval is authentic, bound and unused.",
+      "severity": "high",
+      "steps": [
+        {
+          "expected": {
+            "checks": {
+              "approval_authentic": "proved",
+              "approval_bound_to_action": "proved",
+              "approval_unused": "proved",
+              "chain_not_revoked": "false",
+              "chain_valid": "proved",
+              "cumulative_cap": "proved",
+              "per_action_cap": "proved"
+            },
+            "decision": "reject",
+            "failed_checks": [
+              "chain_not_revoked"
+            ]
+          },
+          "request": {
+            "approval": {
+              "payload": {
+                "approver": "human:operator-1",
+                "approver_key_id": "human-key-1",
+                "delegation_ref": "ee53a5a49653afc46e6edcb6034f5f75a7dc35dc8374229fe1a20bd84ac98a7b",
+                "expires_at": 1797327000,
+                "id": "ap-006",
+                "max_total_units": 370000,
+                "nonce": "n-ap-006",
+                "not_before": 1797324600,
+                "params_digest": "55e9b2b8182e81deec11ce1282f83b1a68e858977a40623efed640a7763c3026",
+                "tool": "payments.transfer",
+                "version": "hap/1"
+              },
+              "signature": "B1-q7CHONfZowmAV2Ku9aDWJUhAedorpSc1rG-llK0hjRYJ0a7FVxd3PSaW4L5Le8B4csTIn_AL2O5MZHGk4Aw"
+            },
+            "audience": "tool-gateway",
+            "caller_reported_spent_units": 0,
+            "now": "2026-12-15T09:10:00Z",
+            "params": {
+              "amount_units": 150000,
+              "memo": "invoice-1001",
+              "to": "acct:demo-b"
+            },
+            "resource": "ledger:demo-1",
+            "revocation_view": {
+              "as_of": "2026-12-15T09:10:00Z",
+              "revoked": [
+                {
+                  "delegation_id": "node-1",
+                  "revoked_at": "2026-12-15T09:05:00Z"
+                }
+              ]
+            },
+            "tool": "payments.transfer"
+          }
+        }
+      ],
+      "title": "Approval valid, but the delegation was revoked upstream between approval and execution"
+    }
+  ],
+  "checks": [
+    "chain_valid",
+    "chain_not_revoked",
+    "approval_authentic",
+    "approval_bound_to_action",
+    "approval_unused",
+    "per_action_cap",
+    "cumulative_cap"
+  ],
+  "description": "Conformance vectors that add a human approval of the final action (CoSAI WS4 RFC #401, action-bound one-time approval) on top of a valid delegation chain (RFC #410 / adae-delegation/1).",
+  "execution_model": [
+    "A fresh verifier instance is used per case; steps run in order on the same instance.",
+    "State (consumed approval ids, running spend per root_id) is committed only when a step is accepted.",
+    "The verifier must ignore caller_reported_spent_units. It is present only to show the weak behaviour.",
+    "Clock: every request carries 'now'. The fixture clock is 2026-12-15T09:00:00Z."
+  ],
+  "fixture": {
+    "chain": [
+      {
+        "payload": {
+          "actions": [
+            "payments.transfer",
+            "payments.read",
+            "files.delete"
+          ],
+          "audience": [
+            "tool-gateway"
+          ],
+          "currency": "UNT",
+          "delegatee": "agent:a",
+          "delegatee_signing_key": {
+            "crv": "Ed25519",
+            "kid": "agent-a-key",
+            "kty": "OKP",
+            "x": "EpPI3nG2bDigV1IIpvfBIg9gHxgP3rDjOx6auh7uvLo"
+          },
+          "expires_at": 1797411600,
+          "hop": 0,
+          "id": "node-0",
+          "issuer": "org:example",
+          "issuer_key_id": "root-key",
+          "max_calls": 10,
+          "max_hops": 4,
+          "max_spend_minor": 370000,
+          "not_before": 1797321600,
+          "parent_digest": null,
+          "resources": [
+            "ledger:demo-1"
+          ],
+          "root_id": "root-1",
+          "version": "adae-delegation/1"
+        },
+        "signature": "BYJpBHJdmWUhIyvBOgaBKSoB4jQNvgF3xVxSg-qCQzZEI17o96fPsGMx94klSFeSpFh0zrB7IphjCSC8NWSXAw"
+      },
+      {
+        "payload": {
+          "actions": [
+            "payments.transfer",
+            "payments.read"
+          ],
+          "audience": [
+            "tool-gateway"
+          ],
+          "currency": "UNT",
+          "delegatee": "agent:b",
+          "delegatee_signing_key": {
+            "crv": "Ed25519",
+            "kid": "agent-b-key",
+            "kty": "OKP",
+            "x": "U9XIt9ucD3veHWZpXij0hx-KugySHTtPD5nFpPESQsk"
+          },
+          "expires_at": 1797405200,
+          "hop": 1,
+          "id": "node-1",
+          "issuer": "agent:a",
+          "issuer_key_id": "agent-a-key",
+          "max_calls": 8,
+          "max_hops": 3,
+          "max_spend_minor": 370000,
+          "not_before": 1797322200,
+          "parent_digest": "60dc086dd2fa34d172fa0c6356f99cd1f18501a27df09127cdd47a18368f1ddf",
+          "resources": [
+            "ledger:demo-1"
+          ],
+          "root_id": "root-1",
+          "version": "adae-delegation/1"
+        },
+        "signature": "5kguuLbKvQJz80lyLGGA2wmeBjfcBODh5SBjUediUoI8wmJVa0x-TN9xAA76BGgOVfYM4YrLhoHT17rx_IV1CQ"
+      },
+      {
+        "payload": {
+          "actions": [
+            "payments.transfer"
+          ],
+          "audience": [
+            "tool-gateway"
+          ],
+          "currency": "UNT",
+          "delegatee": "agent:c",
+          "delegatee_signing_key": {
+            "crv": "Ed25519",
+            "kid": "agent-c-key",
+            "kty": "OKP",
+            "x": "YNjue11M7cjXUwj5c2s2DZoW8EJbFt3HNlYNDzWAe8U"
+          },
+          "expires_at": 1797395200,
+          "hop": 2,
+          "id": "node-2",
+          "issuer": "agent:b",
+          "issuer_key_id": "agent-b-key",
+          "max_calls": 5,
+          "max_hops": 2,
+          "max_spend_minor": 370000,
+          "not_before": 1797323200,
+          "parent_digest": "e3ed011ec20aa30e7fdf814c3b098b856baf2380fca3e85dd6a7f0869af1a506",
+          "resources": [
+            "ledger:demo-1"
+          ],
+          "root_id": "root-1",
+          "version": "adae-delegation/1"
+        },
+        "signature": "2DsDPfCE1dUZWSEd_VVIqPBpts66W4Z_yxQtwH9AwoHKck1sKXX3DRsUuyv39GtKlDDqCxNwAdnlPAg89W1RDw"
+      }
+    ],
+    "expected_root_issuer": "org:example",
+    "policy": {
+      "high_impact_tools": [
+        "payments.transfer",
+        "files.delete"
+      ],
+      "per_action_cap_units": 250000,
+      "spend_param": "amount_units"
+    },
+    "trusted_approver_keys": {
+      "human-key-1": {
+        "crv": "Ed25519",
+        "kid": "human-key-1",
+        "kty": "OKP",
+        "x": "g_lCLtTchFh_zoXyngqeEU6rWKmHU9yq9BPo5VG6gIk"
+      }
+    },
+    "trusted_root_keys": {
+      "root-key": {
+        "crv": "Ed25519",
+        "kid": "root-key",
+        "kty": "OKP",
+        "x": "u_q6iX66CoysVuNgpBVRS1tTwFLF-zV3oKMLqzC7eHs"
+      }
+    }
+  },
+  "format_alignment": {
+    "per_check_reporting": "Each expected result lists every check, as suggested by zambodotdev in #410 (report per check, not only per vector).",
+    "with_410": "Case metadata mirrors the ADAE manifest fields (id, title, category, severity, requirement, expected decision accept|reject). Delegation chain uses the published adae-delegation/1 envelope, signed Ed25519 over canonical JSON, parent_digest over the full signed parent envelope.",
+    "with_99": "Per-check results use the proved | unproved | false trichotomy discussed in #99 (arian-gogani 2026-06-24, Mayur021, vaaraio). unproved = fields needed to establish the property were not carried; false = fields present and the check failed. Overall decision is accept only if every evaluated check is proved. #99 has not pinned a JSON schema, so the key names here are provisional."
+  },
+  "protocol": "adae-conformance/delegation-chain/1 envelope style + hap/1 approval envelope (test model)",
+  "result_states": [
+    "proved",
+    "unproved",
+    "false"
+  ],
+  "status": "DRAFT for discussion. Not an official CoSAI artifact. Test-only deterministic keys. Reference model only.",
+  "suite_id": "cosai.ws4.human-approval-extension.v1",
+  "version": "1.0.0"
+}
