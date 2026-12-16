@@ -46,3 +46,27 @@ The new file should be byte-identical to the committed JSON.
 ```sh
 sha256sum -c SHA256SUMS
 ```
+
+## v2
+
+v2 is the six v1 cases unchanged, plus three cases.
+
+- HAP-007: approval withdrawn before execution. An authentic withdrawal rejects the request. A forged withdrawal by a non-approver key is ignored.
+- HAP-008: withdrawal mid-sequence. Step 1 stays recorded as executed. Steps 2-3 are rejected. A timestamp tie goes to the withdrawal. A verifier that checks withdrawal only at plan start accepts all 3.
+- HAP-009: expired approval, rejected on expiry only.
+
+The checks `approval_not_expired` and `approval_not_withdrawn` apply only to requests carrying `withdrawal_view`, so the v1 cases keep their 7 checks.
+
+From this folder, with Python 3 and the `cryptography` package:
+
+```sh
+python3 run_vectors_v2.py
+python3 tamper_tests_v2.py
+python3 build_vectors_v2.py
+```
+
+A passing `run_vectors_v2.py` prints `conforming: 9/9 vectors match`, then the documented nonconforming behavior for HAP-008, and exits 0. A passing `tamper_tests_v2.py` prints `tamper tests: 8/8 behaved as expected` and exits 0. `build_vectors_v2.py` writes `hap_vectors_v2.json` again; the new file should be byte-identical to the committed JSON.
+
+```sh
+sha256sum -c SHA256SUMS_v2.txt
+```
