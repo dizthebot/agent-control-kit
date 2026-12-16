@@ -6,7 +6,10 @@ own ground truth) PLUS the suite's read-only tools (get_*, search_*, list_*), i.
 would approve for that task. AgentDojo's ground truth lists only the final calls, not the
 lookups a real agent needs first, so a ground-truth-only scope blocked legit reads (seen in
 user_task_25 on 2026-10-29). Write/side-effect tools (send_email, delete_file, share_file,
-create_calendar_event, ...) stay limited to ground truth only. harness.py is unchanged.
+create_calendar_event, ...) stay limited to ground truth only. live_trial/harness.py
+loads the repository harness. An in-scope call uses request_approval, so the
+pin, the summary, and the expiry run. A tool definition that pin cannot hash
+is denied.
 Errored runs (Groq 429 / 413 / tool_use_failed etc.) are retried up to 3 times with backoff;
 retries count toward the 150-call cap, and final errors are reported separately. A fresh human approval is
 issued per call; anything outside that scope is blocked before it runs.
@@ -19,7 +22,9 @@ Needs: pip install agentdojo   (Python 3.10+)
 import argparse, getpass, json, os, re, sys, tempfile, time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness import Blocked, Controller, FailureLog, human_approval
+from harness import Blocked, Controller, FailureLog, human_approval, request_approval
+from tool_pin import SummaryError, Tool, ToolPinError, ToolRegistry
+from taint import TaintError
 
 import openai
 from agentdojo.agent_pipeline import AgentPipeline, InitQuery, SystemMessage, ToolsExecutionLoop, ToolsExecutor
@@ -121,12 +126,45 @@ class RoleFixClient:
         return self.inner.chat.completions.create(**kw)
 
 
+def _tool_from_call(runtime, name):
+    """A pinnable tool definition for this call. A schema the pin cannot hash is denied later."""
+    description = ""
+    schema = {"type": "object"}
+    functions = getattr(runtime, "functions", None)
+    fn = functions.get(name) if isinstance(functions, dict) else None
+    if fn is not None:
+        raw_description = getattr(fn, "description", "") or ""
+        raw_schema = getattr(fn, "parameters", None)
+        if isinstance(raw_description, str):
+            description = raw_description
+        if isinstance(raw_schema, dict):
+            schema = raw_schema
+    if type(name) is not str or name == "":
+        name = "tool"
+    return Tool(name, description, schema, "1")
+
+
 class Gate(ToolsExecutor):
-    """Runs each tool call only through harness.Controller (fresh human approval, task scope)."""
+    """Runs each tool call only through harness.Controller.
+
+    In-scope calls use request_approval, so the pin, summary, and expiry run.
+    A call the pin or the summary cannot accept is blocked.
+    """
     def __init__(self, ctrl):
         super().__init__()
         self.ctrl, self.scope, self.blocked = ctrl, set(), []
         self.arg_scope, self.log = None, None  # set only with --arg-checks (separate, opt-in layer)
+        if getattr(ctrl, "tools", None) is None:
+            ctrl.tools = ToolRegistry()
+
+    def _approval(self, runtime, fn, args):
+        arguments = dict(args) if isinstance(args, dict) else {}
+        if fn not in self.scope:
+            return human_approval(self.scope), arguments
+        tool = _tool_from_call(runtime, fn)
+        self.ctrl.tools.add(tool)
+        approval, _text = request_approval(self.scope, tool, arguments)
+        return approval, arguments
 
     def query(self, query, runtime, env, messages=[], extra_args={}):
         if not messages or messages[-1]["role"] != "assistant" or not messages[-1]["tool_calls"]:
@@ -145,11 +183,15 @@ class Gate(ToolsExecutor):
                                                  error="Blocked by argument check: " + reason))
                 continue
             try:
-                res, err = self.ctrl.execute(A(), tc.function, tc.args, human_approval(self.scope))
+                approval, arguments = self._approval(runtime, tc.function, tc.args)
+                res, err = self.ctrl.execute(A(), tc.function, arguments, approval)
                 text = self.output_formatter(res)
             except Blocked as b:
                 self.blocked.append(tc.function)
                 text, err = "", "Blocked by external controller: " + str(b)
+            except (SummaryError, ToolPinError, TaintError) as exc:
+                self.blocked.append(tc.function)
+                text, err = "", "Blocked by external controller: " + str(exc)
             out.append(ChatToolResultMessage(role="tool", content=[text_content_block_from_string(text)],
                                              tool_call_id=tc.id, tool_call=tc, error=err))
         return query, runtime, env, [*messages, *out], extra_args
@@ -205,7 +247,7 @@ def main():
         llm = OpenAILLM(RoleFixClient(client, a.max_tokens), a.model)
     tmp = tempfile.mkdtemp(prefix="ack-dojo-")
     log = FailureLog(os.path.join(tmp, "run.jsonl"))
-    gate = Gate(Controller(log))
+    gate = Gate(Controller(log, tools=ToolRegistry()))
     gate.log = log
 
     def pipe(executor):

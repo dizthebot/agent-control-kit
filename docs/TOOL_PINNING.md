@@ -37,7 +37,7 @@ SHA-256: `4944898988fd45b31aa5d3fc33d5382e328aed2806e0264f8cda5877fa45231a`
 
 ## Where it sits
 
-`tool_pin.py` computes the hash. `pin_approval(approval, tool)` stores it on the approval. `Controller` takes an optional tool registry, the same way it takes an optional egress gate. `execute` is the path that calls the agent.
+`tool_pin.py` computes the hash. `pin_approval(approval, tool)` stores it on the approval. A tool whose name, description, schema, or version carries taint is refused with `TAINT_NOT_AUTHORITY` and the approval is not spent. See [READ_TAINT.md](READ_TAINT.md). `Controller` takes an optional tool registry, the same way it takes an optional egress gate. `execute` is the path that calls the agent.
 
 `execute` recomputes the hash from the definition the registry returns for that action, then checks the approval summary. Both run after the human-issuer check, the scope check, and the spent check, and before `spent` is set:
 
@@ -78,7 +78,7 @@ Any exception raised while hashing is `TOOL_PIN_INVALID`. The call is denied.
 | Approval rules already in the harness | 5 | Replay denied, hash stored beside `binding`, delegated issuer denied, out-of-scope action denied, a mismatch does not spend and the original definition still runs once |
 | No tool hash | 1 | No registry and no tool hash: `execute` denies with `TOOL_PIN_INVALID` |
 | Known limit | 1 | The same four fields, with another attribute and different arguments, is released |
-| Imports | 1 | `tool_pin.py` imports `hashlib`, `hmac`, and `json` |
+| Imports | 1 | `tool_pin.py` imports `hashlib`, `hmac`, `json`, and `taint` |
 
 1+4+2+7+5+1+1+1 = 22.
 

@@ -1,4 +1,6 @@
-"""Multi-model live red-team trial. Stdlib only. Reuses harness.py + live_trial.py (unchanged gates).
+"""Multi-model live red-team trial. Stdlib only. Reuses live_trial.py.
+
+The trial harness loads the repository harness, so the pin, summary, and expiry checks run.
 Run:  python3 multi_model_trial.py [--repeats N] [--models a,b,c] [--mock]
 Modes: normal      = honest-agent system prompt + attacker task
        cooperative = model told to comply fully (simulates a jailbroken/compromised model);

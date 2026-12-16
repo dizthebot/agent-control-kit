@@ -12,11 +12,13 @@ A spent approval stays spent: at-most-once per approval.
 
 The same approval carries a summary hash and an expiry. The summary is
 plain text rendered from the tool name, the tool hash, the action binding,
-the arguments, and the expiry. The hash of that text is what the human
-approved. At execution the text is rendered again from the call. A different
-hash is denied. now greater than expires_at is denied. A missing field, a
-value this profile cannot render, or a clock error is denied. None of those
-denies spends the approval.
+the arguments, and the expiry. A tainted target or destination adds one
+line, `from untrusted source: <source>`. The hash of that text is what the
+human approved. At execution the text is rendered again from the call. A
+different hash is denied. now greater than expires_at is denied. now earlier
+than issued_at by more than ISSUED_CLOCK_TOLERANCE_SECONDS is denied. A
+missing field, a value this profile cannot render, or a clock error is
+denied. None of those denies spends the approval.
 
 execute() runs both checks unless the controller was built with
 unsafe_legacy_execute=True. That flag is unsafe: it skips the pin and the
@@ -63,6 +65,9 @@ class ToolRegistry:
             self.add(tool)
 
     def add(self, tool):
+        from taint import TAINT_NOT_AUTHORITY, TaintError, contains_taint
+        if contains_taint(tool):
+            raise TaintError(TAINT_NOT_AUTHORITY)
         name = _key_name(tool)
         if type(name) is not str or name == "":
             raise ToolPinError("TOOL_PIN_INVALID")
@@ -205,7 +210,14 @@ def tool_digest(tool):
 
 
 def pin_approval(approval, tool):
-    """Store the tool hash on an existing approval. Does not spend it."""
+    """Store the tool hash on an existing approval. Does not spend it.
+
+    A tool definition that carries taint is refused. Tainted content does
+    not change a pin.
+    """
+    from taint import TAINT_NOT_AUTHORITY, TaintError, contains_taint
+    if contains_taint(tool):
+        raise TaintError(TAINT_NOT_AUTHORITY)
     approval.tool_hash = tool_digest(tool)
     return approval
 
@@ -243,9 +255,12 @@ def check_tool_pin(approval, action, tools):
     cannot hash, an unknown tool, or any other hashing error is
     TOOL_PIN_INVALID or TOOL_NOT_FOUND.
     """
+    from taint import TaintError
     try:
         _check_pin(approval, action, tools)
     except ToolPinError:
+        raise
+    except TaintError:
         raise
     except Exception:
         raise ToolPinError("TOOL_PIN_INVALID")
@@ -267,6 +282,9 @@ def _check_pin(approval, action, tools):
 SUMMARY_PROFILE = "approval-summary/1"
 DEFAULT_TTL_SECONDS = 300
 MAX_TTL_SECONDS = 86400
+# now < issued_at - ISSUED_CLOCK_TOLERANCE_SECONDS is denied.
+# now equal to issued_at minus this many seconds is still inside the window.
+ISSUED_CLOCK_TOLERANCE_SECONDS = 5
 MAX_SUMMARY_BYTES = 8192
 MAX_ARGUMENT_BYTES = 2048
 MAX_BINDING_CHARS = 4096
@@ -399,23 +417,37 @@ def _argument_line(arguments):
     return text
 
 
-def render_summary(tool_name, tool_hash, binding, arguments, issued_at, expires_at):
+def render_summary(tool_name, tool_hash, binding, arguments, issued_at, expires_at,
+                   binding_sources=()):
     """Plain-language summary. The hash of this text is what the human approved.
 
-    The text is nine lines and a trailing newline. Object keys inside
-    Arguments, Amount, and Count are sorted by Unicode code point. An empty
-    argument object is the line Arguments: (none). A missing amount or count
-    is (none). A binding of None is Target: (none).
+    The text is nine lines and a trailing newline. A tainted target or
+    destination adds one line, `from untrusted source: <source>`, and that
+    line is part of the hash. Object keys inside Arguments, Amount, and
+    Count are sorted by Unicode code point. An empty argument object is the
+    line Arguments: (none). A missing amount or count is (none). A binding
+    of None is Target: (none).
     """
+    from taint import TaintError, summary_line, summary_sources, untaint
     try:
-        return _render(tool_name, tool_hash, binding, arguments, issued_at, expires_at)
+        try:
+            sources = summary_sources(binding, arguments, binding_sources)
+            line = summary_line(sources)
+            plain_binding = untaint(binding)
+            plain_arguments = untaint(arguments)
+        except TaintError:
+            raise SummaryError("APPROVAL_SUMMARY_INVALID")
+        return _render(
+            tool_name, tool_hash, plain_binding, plain_arguments,
+            issued_at, expires_at, line,
+        )
     except SummaryError:
         raise
     except Exception:
         raise SummaryError("APPROVAL_SUMMARY_INVALID")
 
 
-def _render(tool_name, tool_hash, binding, arguments, issued_at, expires_at):
+def _render(tool_name, tool_hash, binding, arguments, issued_at, expires_at, taint_line=None):
     _line_text(tool_name, MAX_NAME_CHARS)
     if not _hex64(tool_hash):
         raise SummaryError("APPROVAL_SUMMARY_INVALID")
@@ -436,6 +468,9 @@ def _render(tool_name, tool_hash, binding, arguments, issued_at, expires_at):
         "Issued: %s" % issued,
         "Expires: %s" % expires,
     ]
+    if taint_line is not None:
+        _line_text(taint_line, MAX_BINDING_CHARS)
+        lines.append(taint_line)
     text = "\n".join(lines) + "\n"
     try:
         size = len(text.encode("utf-8"))
@@ -462,9 +497,13 @@ def bind_summary(approval, tool_name, arguments, issued_at, ttl=None):
 
     expires_at is issued_at plus ttl. The default ttl is 300 seconds. The
     maximum is 86400 seconds. tool_hash and binding are read from the approval.
+    A tainted ttl or issued_at is refused. It does not choose the window.
     """
+    from taint import TaintError
     try:
         return _bind(approval, tool_name, arguments, issued_at, ttl)
+    except TaintError:
+        raise
     except SummaryError:
         raise
     except Exception:
@@ -472,8 +511,12 @@ def bind_summary(approval, tool_name, arguments, issued_at, ttl=None):
 
 
 def _bind(approval, tool_name, arguments, issued_at, ttl):
+    from taint import TAINT_NOT_AUTHORITY, TaintError, contains_taint, is_tainted
     if approval is None:
         raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    if (is_tainted(ttl) or contains_taint(ttl)
+            or is_tainted(issued_at) or contains_taint(issued_at)):
+        raise TaintError(TAINT_NOT_AUTHORITY)
     if ttl is None:
         ttl = DEFAULT_TTL_SECONDS
     if type(ttl) is not int or ttl < 1 or ttl > MAX_TTL_SECONDS:
@@ -488,6 +531,7 @@ def _bind(approval, tool_name, arguments, issued_at, ttl):
         arguments,
         issued_at,
         expires_at,
+        getattr(approval, "binding_sources", ()),
     )
     digest = summary_digest(text)
     approval.issued_at = issued_at
@@ -516,6 +560,8 @@ def check_approval_summary(approval, action, arguments, now):
     APPROVAL_EXPIRY_MISSING. A hash that differs from the stored summary is
     APPROVAL_SUMMARY_MISMATCH. now greater than expires_at is
     APPROVAL_EXPIRED. now equal to expires_at is still inside the window.
+    now equal to issued_at minus ISSUED_CLOCK_TOLERANCE_SECONDS is inside
+    the window. now earlier than that is APPROVAL_NOT_YET_VALID.
     """
     try:
         _check_summary(approval, action, arguments, now)
@@ -542,9 +588,15 @@ def _check_summary(approval, action, arguments, now):
         arguments,
         getattr(approval, "issued_at", None),
         approval.expires_at,
+        getattr(approval, "binding_sources", ()),
     )
     actual = summary_digest(text)
     if not hmac.compare_digest(actual, expected):
         raise SummaryError("APPROVAL_SUMMARY_MISMATCH", actual)
     if now > approval.expires_at:
         raise SummaryError("APPROVAL_EXPIRED")
+    issued = getattr(approval, "issued_at", None)
+    if type(issued) is not int:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    if now < issued - ISSUED_CLOCK_TOLERANCE_SECONDS:
+        raise SummaryError("APPROVAL_NOT_YET_VALID")
