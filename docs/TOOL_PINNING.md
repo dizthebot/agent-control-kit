@@ -39,15 +39,18 @@ SHA-256: `4944898988fd45b31aa5d3fc33d5382e328aed2806e0264f8cda5877fa45231a`
 
 `tool_pin.py` computes the hash. `pin_approval(approval, tool)` stores it on the approval. `Controller` takes an optional tool registry, the same way it takes an optional egress gate. `execute` is the path that calls the agent.
 
-When a registry is attached, or when the approval already has a `tool_hash`, `execute` recomputes the hash from the definition the registry returns for that action. The check runs after the human-issuer check, the scope check, and the spent check, and before `spent` is set:
+`execute` recomputes the hash from the definition the registry returns for that action, then checks the approval summary. Both run after the human-issuer check, the scope check, and the spent check, and before `spent` is set:
 
 1. `issuer` is `human`. An `agent:...` issuer is rejected.
 2. The action is in `scope`.
 3. `spent` is false. A second use is `APPROVAL_ALREADY_USED`.
-4. The live definition hashes to `tool_hash`. A mismatch, a missing tool, or a definition this profile cannot hash is rejected, and `spent` stays false.
-5. `spent` is set, then the agent is called. A failure of that call does not clear `spent`. That sequence is the one the five harness checks already use.
+4. The live definition hashes to `tool_hash`. A mismatch, a missing tool, a missing tool hash, or a definition this profile cannot hash is rejected, and `spent` stays false.
+5. The approval summary is rendered again and the expiry is checked. That step is documented in [APPROVAL_SUMMARY.md](APPROVAL_SUMMARY.md). A failure there also leaves `spent` false.
+6. `spent` is set, then the agent is called. A failure of that call does not clear `spent`.
 
-Callers that set no `tool_hash` and attach no registry keep the previous `execute` behavior. The five harness checks are on that path. The 92 egress checks do not set a tool hash. The 41 human-approval vectors are unchanged.
+`unsafe_legacy_execute=True` skips steps 4 and 5. Only the boolean `True` does that. It is unsafe. The five harness checks set it, so they keep the earlier `execute` behavior: an approval with no tool hash is released. A controller that does not set the flag denies that approval with `TOOL_PIN_INVALID`. The 92 egress checks do not call `execute`. The 41 human-approval vectors are unchanged.
+
+The six pin checks that release a call bind a summary and a 300-second expiry at a fixed clock. Step 5 would otherwise deny them for a missing summary. The tool-hash result those checks assert is unchanged.
 
 A deny is appended to the same hash-chained `FailureLog`. The record has `action` and `reason`. On a hash mismatch it also has `tool_hash` (the approved digest) and `actual` (the digest just computed). The schema text is not a field. The renamed-tool check asserts the new name is absent from the log file.
 
@@ -73,7 +76,7 @@ Any exception raised while hashing is `TOOL_PIN_INVALID`. The call is denied.
 | Canonicalization | 2 | A different object-key sequence is the same pin; a different array sequence is denied |
 | Fail closed | 7 | Missing tool, missing description, a float, a tuple, a registry with no hash, a hash with no registry, an uppercase digest |
 | Approval rules already in the harness | 5 | Replay denied, hash stored beside `binding`, delegated issuer denied, out-of-scope action denied, a mismatch does not spend and the original definition still runs once |
-| Registry off | 1 | No registry and no tool hash: `execute` still runs |
+| No tool hash | 1 | No registry and no tool hash: `execute` denies with `TOOL_PIN_INVALID` |
 | Known limit | 1 | The same four fields, with another attribute and different arguments, is released |
 | Imports | 1 | `tool_pin.py` imports `hashlib`, `hmac`, and `json` |
 
@@ -100,7 +103,7 @@ These are outside what a passing run of the 22 checks can show.
 
 1. **A definition that does not change is the same pin.** The hash covers `name`, `description`, `input_schema`, and `version`. A tool can keep those four and still do something else. The check named `the same definition is released when another attribute and the arguments change (known limit)` expects that release. A behavior change on a server, while the definition text stays as it is, is the same class of miss. This pin does not see it.
 
-2. **Arguments of one call are not in the hash.** Two calls with different `params` and the same definition share the pin. `binding` remains the action binding. `execute` does not compare `params` to `binding`. The egress gate is what reads `binding`.
+2. **Arguments of one call are not in the tool hash.** Two calls with different `params` and the same definition share the pin. They do not share an approval summary. The summary hash covers the arguments, and `execute` denies a different argument object. The check that releases a call whose arguments sit outside the four tool fields binds the summary to those same arguments. `binding` remains the action binding. The egress gate is what compares a URL to `binding`. The summary comparison is in [APPROVAL_SUMMARY.md](APPROVAL_SUMMARY.md).
 
 3. **Other fields are not hashed.** An attribute or a JSON key beside the four fields does not change the digest. TP-023 expects that. A change inside `input_schema` does. TP-024 expects a different digest.
 
@@ -112,7 +115,7 @@ These are outside what a passing run of the 22 checks can show.
 
 7. **The registry is what gets hashed.** `execute` hashes the object the registry returns for the action. If the process then calls different code than that object, the pin does not see the difference.
 
-8. **Pinning is off unless a registry is attached or `tool_hash` is set.** The five harness checks leave it off. Attaching a registry and forgetting the hash is a deny, not a skip.
+8. **Pinning runs unless `unsafe_legacy_execute` is the boolean `True`.** That flag also skips the approval summary. It is unsafe. The five harness checks set it. An approval with no tool hash is denied on a controller that leaves the flag unset. One of the 22 checks expects that deny. Attaching a registry and forgetting the hash is still a deny.
 
 9. **The byte cap and the depth cap are part of the profile.** 65514 canonical bytes are accepted and the next enum size in TP-R22 is rejected. Depth 32 is accepted and depth 33 is rejected. An implementation that hashes a larger text, or that walks deeper, will not match those two rejects.
 
