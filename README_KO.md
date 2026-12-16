@@ -110,7 +110,7 @@ python3 -I -S run_taint.py
 python3 -I -S vectors/read-taint/run_vectors.py
 ```
 
-`run_taint.py`는 43개 검사를 돌립니다. 벡터 실행은 공개된 결과 77개(전파 5, 읽기 5, 요약 5, 정책 판정 7, 권한 거부 5, 시계 판정 6, 표시 연산 16, 세션 6, 목적지 14, 재검토 8)를 다시 계산합니다. [docs/READ_TAINT.md](docs/READ_TAINT.md)를 보세요. 이 검사들은 배포된 어떤 어시스턴트의 측정이 아닙니다.
+`run_taint.py`는 48개 검사를 돌립니다. 벡터 실행은 공개된 결과 77개(전파 5, 읽기 5, 요약 5, 정책 판정 7, 권한 거부 5, 시계 판정 6, 표시 연산 16, 세션 6, 목적지 14, 재검토 8)를 다시 계산합니다. [docs/READ_TAINT.md](docs/READ_TAINT.md)를 보세요. 이 검사들은 배포된 어떤 어시스턴트의 측정이 아닙니다.
 
 ## 지출 한도
 

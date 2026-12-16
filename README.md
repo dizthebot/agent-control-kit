@@ -112,7 +112,7 @@ python3 -I -S run_taint.py
 python3 -I -S vectors/read-taint/run_vectors.py
 ```
 
-`run_taint.py` runs 43 checks. The vector run recomputes 77 published results (5 propagation cases, 5 reads, 5 summaries, 7 policy decisions, 5 authority refusals, 6 clock verdicts, 16 label operations, 6 session cases, 14 destination cases, and 8 review cases). See [docs/READ_TAINT.md](docs/READ_TAINT.md). These checks are not a measurement of a deployed assistant.
+`run_taint.py` runs 48 checks. The vector run recomputes 77 published results (5 propagation cases, 5 reads, 5 summaries, 7 policy decisions, 5 authority refusals, 6 clock verdicts, 16 label operations, 6 session cases, 14 destination cases, and 8 review cases). See [docs/READ_TAINT.md](docs/READ_TAINT.md). These checks are not a measurement of a deployed assistant.
 
 ## Spend cap
 

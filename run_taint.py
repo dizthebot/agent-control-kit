@@ -33,8 +33,8 @@ from tool_pin import (
 )
 from taint import (
     OperatorStr, TaintError, TaintPolicy, TaintSession, derive, dumps, fmt,
-    honors_operator, interpret_read, is_tainted, join, loads, operator_input,
-    sources_of, tag,
+    honors_operator, interpret_read, is_destination_name, is_tainted, join,
+    loads, operator_input, sources_of, tag, validate_destination_schema,
 )
 
 
@@ -1247,6 +1247,94 @@ def test_unhandled_schema_keywords_reject_x_destination():
 
 
 add("x-destination under an unhandled keyword is rejected", test_unhandled_schema_keywords_reject_x_destination)
+
+
+def test_long_destination_keys_finish_quickly():
+    keys = ("list" * 8000, "x" + ("s1" * 4000))
+    for key in keys:
+        started = time.perf_counter()
+        is_destination_name(key)
+        if time.perf_counter() - started >= 0.1:
+            return False
+    return len(keys[0]) == 32000 and len(keys[1]) == 8001 and is_destination_name(keys[0]) is True
+
+
+add("long destination keys finish quickly", test_long_destination_keys_finish_quickly)
+
+
+def _schema_ok(schema):
+    try:
+        validate_destination_schema(schema)
+    except TaintError:
+        return False
+    return True
+
+
+def test_schema_data_is_not_an_x_destination_flag():
+    flag = {"x-destination": True}
+    deep = flag
+    for _ in range(60):
+        deep = {"level": deep}
+    shapes = (
+        {"type": "object", "properties": {"name": {"type": "string", "default": flag}}},
+        {"type": "object", "properties": {"name": {"type": "string", "examples": [flag]}}},
+        {"type": "object", "properties": {"name": {"type": "string", "enum": [flag, "a"]}}},
+        {"type": "object", "properties": {"name": {"type": "string", "const": flag}}},
+        {"type": "object", "properties": {"name": {"type": "string", "x-hint": flag}}},
+        {"type": "object", "properties": {"name": {"type": "string", "default": deep}}},
+        {"type": "object", "properties": {"x-destination": {"type": "string"}, "name": {"type": "string"}}},
+        {"type": "object", "patternProperties": {"x-destination": {"type": "string"}}},
+        {"$defs": {"x-destination": {"type": "string"}}, "properties": {"name": {"type": "string"}}},
+        {"definitions": {"x-destination": {"type": "string"}}, "properties": {"name": {"type": "string"}}},
+        {"dependentSchemas": {"x-destination": {"type": "string"}}, "properties": {"name": {"type": "string"}}},
+    )
+    return all(_schema_ok(schema) for schema in shapes) and len(shapes) == 11
+
+
+add("schema data is not read as an x-destination flag", test_schema_data_is_not_an_x_destination_flag)
+
+
+def test_shared_schema_object_is_unhandled_on_the_second_path():
+    body = {"type": "string", "x-destination": True}
+    alone = {"type": "object", "properties": {"to": body, "name": {"type": "string"}}}
+    shapes = (
+        {"type": "object", "properties": {"to": body}, "additionalProperties": body},
+        {"type": "object", "properties": {"to": body}, "patternProperties": {".*": body}},
+        {"type": "object", "properties": {"to": body}, "allOf": [body]},
+    )
+    if not _schema_ok(alone):
+        return False
+    for schema in shapes:
+        try:
+            validate_destination_schema(schema)
+        except TaintError as exc:
+            if exc.reason != "X_DESTINATION_UNSUPPORTED":
+                return False
+        else:
+            return False
+    return len(shapes) == 3
+
+
+add("a shared schema object is unhandled on a second path", test_shared_schema_object_is_unhandled_on_the_second_path)
+
+
+def test_acronym_plural_and_es_plural():
+    denied = ("URLs", "baseURLs", "addresses", "ipAddresses", "mailboxes")
+    if any(is_destination_name(key) is not True for key in denied):
+        return False
+    return is_destination_name("IDs") is False and len(denied) == 5
+
+
+add("acronym plurals and es plurals match as one word", test_acronym_plural_and_es_plural)
+
+
+def test_tos_and_hosts_file_are_not_destinations():
+    if any(is_destination_name(key) for key in ("tos", "TOS", "hostsFileVersion")):
+        return False
+    return all(is_destination_name(key) for key in ("host", "hosts", "hostName"))
+
+
+add("tos and a plural host prefix are not destinations", test_tos_and_hosts_file_are_not_destinations)
 
 
 def test_executor_worker_read_is_denied():
