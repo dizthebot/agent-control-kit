@@ -50,6 +50,8 @@ A tainted target or destination argument adds one line after Expires: `from untr
 
 A bound spend adds one line, `Spend: <amount> <currency>`, after Expires and before a taint line. The amount is an integer in minor units. The currency is the policy currency. An approval that did not bind a spend does not have the line, and the nine lines above are unchanged. The 62 vectors are not spending calls. See [SPEND_CAP.md](SPEND_CAP.md).
 
+A resolved snapshot adds one line, `Resolved: <json>`, after Expires and before a Spend line. The 62 vectors do not set a resolver, so they stay nine lines and the hash above is unchanged. See [RESOLVED_TARGET.md](RESOLVED_TARGET.md).
+
 The rendered summary is at most 8192 bytes. AS-025 is 8191 bytes and is accepted: a 4096-character target and an `amount` of 1933 `m` characters. AS-R22 is the next `amount` length, 1934 `m` characters, and is rejected. A target of 4096 characters is accepted (AS-022). 4097 characters is rejected (AS-R20).
 
 A number stored under any key other than `amount` or `count` appears only in the Arguments line. The Amount and Count lines stay `(none)`.

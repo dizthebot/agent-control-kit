@@ -21,6 +21,14 @@ execution the summary is rendered again from the call. A different hash is
 denied. A clock reading greater than expires_at is denied. An approval is
 still spent at-most-once. A deny does not spend it.
 
+A tool may set a resolver. The summary then gains one Resolved line, the
+member list or the real path plus device and inode, and that line is part
+of the hash. execute resolves again. A different snapshot is denied and
+act() is not called. act() receives the resolved values. One deep copy of
+params is taken at execute entry and used for the checks and for act().
+A tool that sets uses_target must show a Target equal to its destination
+arguments, or Target: (none) when it has none.
+
 Both checks run on every execute unless unsafe_legacy_execute is True. That
 flag is unsafe. The five harness checks set it so they keep their previous
 behavior. A tainted destination on that path is still denied, because the
@@ -193,11 +201,33 @@ def request_approval(scope, tool, arguments, binding=None, note="",
         session = current_session()
     schema = tool_input_schema(tool)
     validate_destination_schema(schema)
+    resolved = _approval_resolved(tool, arguments, approval, schema)
     text = bind_summary(
         approval, name, arguments, issued_at, ttl,
-        session=session, schema=schema,
+        session=session, schema=schema, resolved=resolved,
     )
     return approval, text
+
+
+def _approval_resolved(tool, arguments, approval, schema):
+    """Snapshot text for the summary, or None when the tool has no resolver.
+
+    A tool with uses_target compares the binding to destination arguments
+    before the summary is hashed. No destination argument stores Target
+    as (none). A mismatch raises and does not return an approval.
+    """
+    from resolved_target import canonical_snapshot, enforced_binding
+    if getattr(tool, "uses_target", False) is True:
+        shown = enforced_binding(getattr(approval, "binding", None), arguments, schema)
+        if shown is None:
+            approval.binding = None
+            approval.binding_sources = ()
+        else:
+            approval.binding = shown
+    resolver = getattr(tool, "resolver", None)
+    if resolver is None:
+        return None
+    return canonical_snapshot(resolver.resolve(arguments))
 
 
 class FailureLog:
@@ -328,6 +358,7 @@ class Controller:
         return self.egress.emit(text, approval=approval)
 
     def execute(self, agent, action, params, approval, session=None):
+        params = self._freeze_params(action, params)
         session = self._resolve_session(session)
         self._check_destination_schema(action)
         if approval is None or approval.issuer != "human":
@@ -340,12 +371,15 @@ class Controller:
         spending = self._is_spending(action, approval)
         if not self.unsafe_legacy_execute:
             self._pin_tool(action, approval)
+        snapshot = self._check_resolved(action, params, approval)
         if spending:
             self._match_spend(action, params, approval)
         if not self.unsafe_legacy_execute:
             self._check_summary(action, params, approval, session)
         self._check_destination_taint(action, params, approval, session)
         self._check_revocation(action, approval)
+        if snapshot is not None:
+            self._apply_resolved(action, params, snapshot)
         if spending:
             self._commit_spend(action, approval)
         else:
@@ -369,6 +403,70 @@ class Controller:
             self.log.append("rejected_claim", {"task": task})
             return False
         return claim and actual
+
+    def _freeze_params(self, action, params):
+        """One copy for every later check and for act(). A miss does not spend."""
+        from resolved_target import ResolvedTargetError, freeze_params
+        try:
+            return freeze_params(params)
+        except ResolvedTargetError as exc:
+            self._block(action, exc.reason)
+
+    def _check_resolved(self, action, params, approval):
+        """Re-resolve and compare the Target line. A miss does not spend.
+
+        Returns the fresh snapshot dict when the tool has a resolver, else
+        None. act() is not called on a mismatch. The same check runs when
+        unsafe_legacy_execute is set, because that flag skips the pin and
+        the summary only.
+        """
+        from resolved_target import (
+            X_RESOLVED_TARGET_CHANGED, X_TARGET_MISMATCH, ResolvedTargetError,
+            canonical_snapshot, enforced_binding,
+        )
+        tool = self._tool_object(action)
+        resolver = getattr(tool, "resolver", None) if tool is not None else None
+        snapshot = None
+        if resolver is not None:
+            try:
+                snapshot = resolver.resolve(params)
+                fresh = canonical_snapshot(snapshot)
+            except ResolvedTargetError:
+                self._block(action, X_RESOLVED_TARGET_CHANGED)
+            stored = getattr(approval, "resolved", None)
+            if stored != fresh:
+                self._block(action, X_RESOLVED_TARGET_CHANGED)
+        elif getattr(approval, "resolved", None) is not None:
+            self._block(action, X_RESOLVED_TARGET_CHANGED)
+        if tool is not None and getattr(tool, "uses_target", False) is True:
+            try:
+                shown = enforced_binding(
+                    getattr(approval, "binding", None), params, self._tool_schema(action),
+                )
+            except ResolvedTargetError as exc:
+                self._block(action, exc.reason)
+            if shown is None and getattr(approval, "binding", None) is not None:
+                self._block(action, X_TARGET_MISMATCH)
+        return snapshot
+
+    def _apply_resolved(self, action, params, snapshot):
+        from resolved_target import ResolvedTargetError, apply_resolved
+        try:
+            apply_resolved(params, snapshot)
+        except ResolvedTargetError as exc:
+            self._block(action, exc.reason)
+
+    def _tool_object(self, action):
+        tools = self.tools
+        if tools is None:
+            return None
+        getter = getattr(tools, "get", None)
+        if not callable(getter):
+            return None
+        try:
+            return getter(action)
+        except Exception:
+            return None
 
     def _pin_tool(self, action, approval):
         """Recompute the tool hash. A mismatch does not spend the approval."""

@@ -171,6 +171,19 @@ python3 -I -S vectors/single-use/run_vectors.py
 
 다른 사람들이 만든 공개 벤치마크(AgentDojo)에서 방어 없는 에이전트는 2/6 탈취, 통제층을 켜면 0/6(오류 없는 판, 작은 부분집합). 알려진 약점: 작업과 공격이 같은 도구(예: send_email)를 쓰면 도구 이름 기반 통제로는 못 막으며, 이 경우는 측정되지 않았습니다. [AGENTDOJO_TRIAL_2026-10-29.md](AGENTDOJO_TRIAL_2026-10-29.md)를 보세요.
 
+## 풀린 대상
+
+도구에 해석기를 붙일 수 있습니다. 요약을 해시하기 전에 그룹 별칭은 정규화해서 정렬한 구성원 목록이 되고, 파일 경로는 실제 경로와 장치·아이노드가 됩니다. 파일이 아직 없으면 부모 디렉터리의 실제 경로와 아이노드를 묶습니다. 그 스냅샷은 `Resolved:` 한 줄이고 요약 해시에 들어갑니다. 실행 시점에 해석기를 다시 부릅니다. 스냅샷이 달라지면 `X_RESOLVED_TARGET_CHANGED`이고, `act()`는 호출되지 않으며 승인은 사용 처리되지 않습니다. `act()`가 받는 값은 구성원 목록이거나 풀린 경로입니다. 별칭이나 풀리기 전 경로는 그 값이 아닙니다. `write_resolved`는 `O_NOFOLLOW`가 있으면 그 플래그로 열고, 쓰기 전에 아이노드를 다시 비교합니다. 플래그가 없으면 쓰지 않습니다.
+
+`execute`는 진입 시 인자를 한 번 복사합니다. 그 다음의 중첩 변경은 검사와 `act()`에 닿지 않습니다. 복사할 수 없는 값은 거부됩니다. `uses_target`을 켠 비송신 도구는 Target이 목적지 인자와 같아야 합니다. 목적지 인자가 없으면 Target은 `(none)`입니다. 통과한 호출은 여전히 승인 한 건당 최대 한 번입니다.
+
+```sh
+python3 -I -S run_resolved_target.py
+python3 -I -S vectors/resolved-target/run_vectors.py
+```
+
+`run_resolved_target.py`는 20개 검사를 돌립니다. 벡터 실행은 공개된 판정 16개를 다시 계산합니다. [docs/RESOLVED_TARGET.md](docs/RESOLVED_TARGET.md)를 보세요. 이 검사들은 배포된 어떤 어시스턴트의 측정이 아닙니다. DNS 재바인딩은 외부 전송 한계로 남습니다. 아홉 줄 요약 해시와 지출 예시 해시는 바뀌지 않습니다.
+
 ## 무결성 확인
 
 `sha256sum -c SHA256SUMS`
