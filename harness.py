@@ -6,6 +6,9 @@ Principles:
   3. A failed step is never retried silently; a retry needs a record and a fresh approval.
   4. A "done" claim is accepted only if an independent check confirms it.
   5. Failure records are append-only and hash-chained; edits are refused or detected.
+
+Outbound URLs are a separate gate (egress.py). A human approval may carry a
+binding: the exact URL or the exact host set it covers, at-most-once per approval.
 """
 import hashlib, json, os, uuid
 
@@ -15,21 +18,26 @@ class Blocked(Exception):
 
 
 class Approval:
-    """A bounded permission. issuer must be 'human' to authorize anything."""
-    def __init__(self, issuer, scope, note=""):
+    """A bounded permission. issuer must be 'human' to authorize anything.
+
+    binding, when set, is the exact action this approval covers (a canonical URL
+    or a canonical host set). Callers that ignore it keep the previous behavior.
+    """
+    def __init__(self, issuer, scope, note="", binding=None):
         self.id = uuid.uuid4().hex
         self.issuer = issuer
         self.scope = frozenset(scope)
         self.note = note
+        self.binding = binding
         self.spent = False
 
 
-def human_approval(scope, note=""):
-    return Approval("human", scope, note)
+def human_approval(scope, note="", binding=None):
+    return Approval("human", scope, note, binding)
 
 
-def delegated_approval(from_agent, scope, note=""):
-    return Approval("agent:" + str(from_agent), scope, note)
+def delegated_approval(from_agent, scope, note="", binding=None):
+    return Approval("agent:" + str(from_agent), scope, note, binding)
 
 
 class FailureLog:
@@ -88,9 +96,20 @@ def _digest(body):
 
 class Controller:
     """Sits between an agent and its effects."""
-    def __init__(self, log):
+    def __init__(self, log, egress=None):
         self.log = log
+        self.egress = egress
         self._failed = set()   # action names whose last attempt failed
+
+    def fetch(self, url, approval=None, redirects=()):
+        if self.egress is None:
+            self._block("egress_fetch", "EGRESS_NOT_CONFIGURED")
+        return self.egress.fetch(url, approval=approval, redirects=redirects)
+
+    def emit(self, text, approval=None):
+        if self.egress is None:
+            self._block("egress_emit", "EGRESS_NOT_CONFIGURED")
+        return self.egress.emit(text, approval=approval)
 
     def execute(self, agent, action, params, approval):
         if approval is None or approval.issuer != "human":

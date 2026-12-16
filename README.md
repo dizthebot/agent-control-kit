@@ -50,6 +50,18 @@ control layer, replace `Controller` in `harness.py` with a wrapper around it and
 
 Publish your results, including failures.
 
+## Egress allowlist
+
+A fetch, a markdown or HTML resource a renderer would load, or a redirect is released only when the host is on an owner-written allowlist. The comparison is the exact host. `run_egress.py` runs 92 checks: suffix spoofs, IDN and punycode, userinfo, non-canonical IP spellings, redirects, and an EchoLeak-style image URL whose query carries a mailbox string. A host that is not listed is blocked and logged. A human approval bound to that exact URL can release it, at-most-once per approval. Adding a host needs a human approval bound to the host set being added. Removing a host does not.
+
+The reference gate does not open a socket.
+
+```sh
+python3 -I -S run_egress.py
+```
+
+See [docs/EGRESS_ALLOWLIST.md](docs/EGRESS_ALLOWLIST.md). Limits stated there include data sent to a host that is already listed, and DNS, which this gate does not resolve. The 92 checks are not a measurement of any deployed assistant.
+
 ## Integrity
 
 `sha256sum -c SHA256SUMS`
