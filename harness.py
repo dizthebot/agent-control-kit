@@ -44,6 +44,12 @@ An owner cut-off (revocation.py) is optional. When a record is attached,
 execute checks it before the call is released, including on the legacy
 path. A cut-off denies the approval and does not spend it. The summary
 text is unchanged.
+
+A used-approval store (single_use.py) is optional. When it is attached,
+execute records the approval id in that file before the effect, including
+on the legacy path. A second consumer is denied and the approval is not
+spent. No store means cross-process single use is not guaranteed. The
+in-object spent flag is unchanged.
 """
 import hashlib, json, os, time, uuid
 
@@ -244,11 +250,14 @@ class Controller:
     checks use it. Every other caller gets both checks. A tainted destination
     is still denied on that path, because the untrusted line was not shown.
     The flag does not skip a spend cap, a missing spend policy, a
-    different unit, or an owner cut-off.
+    different unit, an owner cut-off, or a used-approval store. No
+    used-approval store means the spent flag on this object is the only
+    single-use check. Cross-process single use is then not guaranteed.
     """
     def __init__(self, log, egress=None, tools=None, clock=None,
                  unsafe_legacy_execute=False, taint_policy=None,
-                 spend_policy=None, spend_ledger=None, revocation=None):
+                 spend_policy=None, spend_ledger=None, revocation=None,
+                 used_store=None):
         from spend import SPEND_LEDGER_INVALID, SPEND_POLICY_INVALID, policy_has_taint
         from taint import TAINT_NOT_AUTHORITY, TAINT_POLICY_INVALID, TaintError
         from taint import TaintPolicy, is_tainted
@@ -275,6 +284,13 @@ class Controller:
             raise SpendError(SPEND_LEDGER_INVALID)
         self.spend_policy = spend_policy
         self.spend_ledger = spend_ledger
+        if is_tainted(used_store):
+            raise TaintError(TAINT_NOT_AUTHORITY)
+        if used_store is not None:
+            from single_use import STORE_INVALID, UsedApprovalStore, UsedStoreError
+            if not isinstance(used_store, UsedApprovalStore):
+                raise UsedStoreError(STORE_INVALID)
+        self.used_store = used_store
         if taint_policy is None:
             self.taint_policy = TaintPolicy()
         elif is_tainted(taint_policy):
@@ -315,6 +331,7 @@ class Controller:
         if spending:
             self._commit_spend(action, approval)
         else:
+            self._consume_used(action, approval)
             approval.spent = True
         if action in self._failed:
             self.log.append("retry", {"action": action, "approval": approval.id})
@@ -368,6 +385,23 @@ class Controller:
             if isinstance(exc.actual, str):
                 extra["actual"] = exc.actual
             self._block(action, exc.reason, extra or None, shown=str(exc))
+
+    def _consume_used(self, action, approval):
+        """Record the approval before the effect. A denial does not spend it.
+
+        No store means this step is skipped. The spent flag on the object
+        is then the only single-use check.
+        """
+        if self.used_store is None:
+            return
+        from single_use import UsedStoreError
+        from taint import TaintError
+        try:
+            self.used_store.consume(approval)
+        except UsedStoreError as exc:
+            self._block(action, exc.reason)
+        except TaintError as exc:
+            self._block(action, exc.reason)
 
     def _check_revocation(self, action, approval):
         """A cut-off denies the call. The approval is not spent."""
@@ -427,6 +461,7 @@ class Controller:
             reserved = True
             self.spend_ledger.commit(
                 approval, amount, currency, now, self.spend_policy,
+                used_store=self.used_store,
             )
             reserved = False
         except SummaryError as exc:
