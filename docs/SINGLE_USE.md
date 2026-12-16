@@ -30,7 +30,9 @@ Four processes that each reserve 60 against a cap of 100 cannot commit more than
 
 The lock is `fcntl.flock` on POSIX and `msvcrt.locking` on Windows, taken on a descriptor of the data file. The lock follows that file. A symlink and a hardlink wait on the same lock. If that mechanism cannot be imported, a lock file created with `O_CREAT|O_EXCL` is the fallback. The sidecar is `realpath(path) + '.lock'`, so a symlink uses the target's sidecar. A hardlink is a second name. The fallback does not treat two hardlinks as one lock.
 
-`lock_timeout`, in seconds, is optional on the store and on the ledger. When it is set, a wait longer than that raises `LOCK_TIMEOUT`. Nothing is appended and the approval is not spent. The default is to wait. Two `SpendLedger` objects opened on the same path in one thread block each other until the first calls `commit` or `release`, because each holds its own descriptor.
+`lock_timeout`, in seconds, is optional on the store and on the ledger. When it is set, a wait longer than that raises `LOCK_TIMEOUT`. Nothing is appended and the approval is not spent. The default is to wait. On Windows that wait retries `LK_LOCK`, which otherwise stops after a few tries. Any other lock failure is `LOCK_TIMEOUT` as well. Two `SpendLedger` objects opened on the same path in one thread block each other until the first calls `commit` or `release`, because each holds its own descriptor.
+
+Replacing the path while a descriptor is held, which is what `os.replace` does, leaves the lock on the old file. `still_current` compares that descriptor with the path. A mismatch is `STORE_INVALID` for the store and `SPEND_LEDGER_BROKEN` for the ledger. The holder appends nothing and does not mark the approval spent. The append itself is written through the locked descriptor, at the end of that file. The `O_EXCL` fallback does not see a replaced data file, because its lock is the sidecar.
 
 ## Witness
 
@@ -45,7 +47,7 @@ python3 -I -S run_single_use.py
 python3 -I -S vectors/single-use/run_vectors.py
 ```
 
-`run_single_use.py` runs 27 checks. The vector run recomputes 17 published decisions. See [vectors/single-use/README.md](../vectors/single-use/README.md). These checks are not a measurement of a deployed assistant.
+`run_single_use.py` runs 29 checks. The vector run recomputes 19 published decisions. See [vectors/single-use/README.md](../vectors/single-use/README.md). These checks are not a measurement of a deployed assistant.
 
 The nine-line summary hash stays `ebfa4ce5beb6564a7ce50848550a351e5f1388bd39e5c9361ca846db07a72b81`. The spend example stays `e8415479c095d012e266a45d1f80506c00e7f4dd40c445d1a7dcf5fec3ab331a`.
 
@@ -57,7 +59,7 @@ These are outside what a passing run can show.
 
 2. **The lock is advisory.** It is honored by this store and this ledger. A process that writes the file without taking the lock is not stopped by it.
 
-3. **No store means no shared single-use check.** Callers that do not attach `UsedApprovalStore` keep the in-object `spent` flag. A second object, or another process, can run the same approval id. The 27 checks include that case so the limit stays visible.
+3. **No store means no shared single-use check.** Callers that do not attach `UsedApprovalStore` keep the in-object `spent` flag. A second object, or another process, can run the same approval id. The 29 checks include that case so the limit stays visible.
 
 4. **In-process tampering is out of scope.** A caller who sets `spent` back to false, replaces the approval id on the live object, or builds `Approval("human", ...)` is outside this check. That is the same boundary as the other owner actions. The 41 human-approval vectors are the signed model. This store does not call them.
 
@@ -70,3 +72,5 @@ These are outside what a passing run can show.
 8. **The witness sees one file at a time.** If the witness file is replaced together with the store or the ledger, the comparison does not see the rollback. A chain that does not verify still fails closed without the witness. A fresh process that is not shown a witness accepts a shortened file whose remaining prefix still verifies. That is the same limit as the revocation record's memory of the head, and the witness is how a later process can be shown the old head.
 
 9. **The store and the ledger are different files.** The ledger lock is taken before the store lock. They are not one transaction across hosts.
+
+10. **The fallback does not notice a replaced data file.** `flock` and `msvcrt` do: the holder fails closed and the new file stays as it was copied. The `O_EXCL` sidecar stays current across that replace, so this check does not apply there.

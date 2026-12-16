@@ -499,9 +499,34 @@ class SpendLedger:
     def path(self):
         return self._path
 
+    def _text(self):
+        """The file this lock still guards. A replaced path is a broken ledger."""
+        if not self._os.still_current():
+            raise SpendError(SPEND_LEDGER_BROKEN)
+        data = self._os.read_bytes()
+        if data is None:
+            if self._os.locks_data_file():
+                raise SpendError(SPEND_LEDGER_BROKEN)
+            with open(self._path, encoding="utf-8") as handle:
+                return handle.read()
+        return data.decode("utf-8")
+
     def _entries(self):
-        with open(self._path, encoding="utf-8") as handle:
-            return [json.loads(line) for line in handle if line.strip()]
+        text = self._text()
+        return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+    def _append_line(self, line):
+        """Append through the locked descriptor. A replaced path writes nothing."""
+        if not self._os.still_current():
+            raise SpendError(SPEND_LEDGER_BROKEN)
+        if self._os.append_bytes(line.encode("utf-8")):
+            return
+        if self._os.locks_data_file() or not self._os.still_current():
+            raise SpendError(SPEND_LEDGER_BROKEN)
+        with open(self._path, "a", encoding="utf-8") as handle:
+            handle.write(line)
+            handle.flush()
+            os.fsync(handle.fileno())
 
     def _verify_holding(self):
         prev = GENESIS
@@ -755,10 +780,7 @@ class SpendLedger:
             }
             body["hash"] = _digest(body)
             line = json.dumps(body, sort_keys=True) + "\n"
-            with open(self._path, "a", encoding="utf-8") as handle:
-                handle.write(line)
-                handle.flush()
-                os.fsync(handle.fileno())
+            self._append_line(line)
             self._seen = body["hash"]
             del self._held[approval_id]
             approval.spent = True

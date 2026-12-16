@@ -16,6 +16,12 @@ on a network filesystem. A second host does not see it.
 timeout is seconds. None waits. A number gives up and raises LockTimeout.
 The default is to wait. Two locks on one file in one thread wait on each
 other, because each holds its own descriptor.
+
+still_current is false when the path now names a different file from the
+descriptor this lock holds, which is what os.replace does. The O_EXCL
+fallback locks a sidecar, so still_current stays true there. A lock
+failure other than waiting is LOCK_TIMEOUT. On Windows the default wait
+retries LK_LOCK, which otherwise gives up after a few tries.
 """
 import os
 import time
@@ -89,6 +95,69 @@ class ExclusiveLock:
             raise LockTimeout("LOCK_TIMEOUT")
         return False
 
+    def still_current(self):
+        """True when this lock still guards the file at self.path.
+
+        No descriptor, or the O_EXCL sidecar, is treated as current.
+        A replaced path, or a stat error, is not.
+        """
+        if self._fd is None or self._mode == "excl":
+            return True
+        try:
+            held = os.fstat(self._fd)
+            live = os.stat(self.path)
+        except OSError:
+            return False
+        return (held.st_dev, held.st_ino) == (live.st_dev, live.st_ino)
+
+    def locks_data_file(self):
+        """True when the descriptor is the data file, not the sidecar."""
+        return self._fd is not None and self._mode != "excl"
+
+    def read_bytes(self):
+        """The locked data file, or None when this lock is not that file.
+
+        None also means the path no longer names this descriptor.
+        """
+        if not self.locks_data_file():
+            return None
+        if not self.still_current():
+            return None
+        try:
+            os.lseek(self._fd, 0, os.SEEK_SET)
+            chunks = []
+            while True:
+                block = os.read(self._fd, 65536)
+                if not block:
+                    break
+                chunks.append(block)
+            return b"".join(chunks)
+        except OSError:
+            return None
+
+    def append_bytes(self, data):
+        """Append to the locked data file. False when that would miss it.
+
+        The write uses this descriptor. A path replaced before or after
+        the write returns False and does not report success.
+        """
+        if not self.locks_data_file():
+            return False
+        if not self.still_current():
+            return False
+        try:
+            os.lseek(self._fd, 0, os.SEEK_END)
+            written = 0
+            while written < len(data):
+                count = os.write(self._fd, data[written:])
+                if count <= 0:
+                    return False
+                written += count
+            os.fsync(self._fd)
+        except OSError:
+            return False
+        return self.still_current()
+
     def release(self):
         """Drop the lock. A lock that is not held is left as it is."""
         fd = self._fd
@@ -129,12 +198,21 @@ class ExclusiveLock:
         return 2 ** 31 - 1
 
     def _acquire_data(self, wait, mode):
-        fd = os.open(self.path, self._data_flags(), 0o644)
+        try:
+            fd = os.open(self.path, self._data_flags(), 0o644)
+        except OSError:
+            raise LockTimeout("LOCK_TIMEOUT")
         try:
             if mode == "msvcrt":
                 ok = self._msvcrt(fd, wait)
             else:
                 ok = self._flock(fd, wait)
+        except LockTimeout:
+            os.close(fd)
+            raise
+        except OSError:
+            os.close(fd)
+            raise LockTimeout("LOCK_TIMEOUT")
         except Exception:
             os.close(fd)
             raise
@@ -154,6 +232,8 @@ class ExclusiveLock:
                     return True
                 except InterruptedError:
                     continue
+                except OSError:
+                    raise LockTimeout("LOCK_TIMEOUT")
         deadline = time.monotonic() + wait
         while True:
             try:
@@ -166,14 +246,22 @@ class ExclusiveLock:
                 if remaining <= 0:
                     return False
                 time.sleep(min(0.01, remaining))
+            except OSError:
+                raise LockTimeout("LOCK_TIMEOUT")
 
     def _msvcrt(self, fd, wait):
         import msvcrt
         offset = self._windows_offset()
         if wait is None:
-            os.lseek(fd, offset, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
-            return True
+            # LK_LOCK gives up after a few tries. The default is to wait.
+            while True:
+                try:
+                    os.lseek(fd, offset, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                    return True
+                except OSError:
+                    time.sleep(0.05)
+                    continue
         deadline = time.monotonic() + wait
         while True:
             try:

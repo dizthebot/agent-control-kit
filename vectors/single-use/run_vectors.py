@@ -354,6 +354,65 @@ def decide(op):
             except UsedStoreError as exc:
                 return outcome("deny", exc.reason, False, store.head_hash())
             return outcome("allow", None, False, None)
+        if op == "replace_store":
+            store = UsedApprovalStore(path)
+            store.consume(_approval("su-replace-store"))
+            if not store._os.acquire():
+                return outcome("deny", "LOCK", False, None)
+            try:
+                with open(path, "rb") as handle:
+                    data = handle.read()
+                tmp = path + ".repl"
+                with open(tmp, "wb") as handle:
+                    handle.write(data)
+                os.replace(tmp, path)
+                other = _approval("su-replace-store-b")
+                try:
+                    store.consume(other)
+                    return outcome("allow", None, other.spent is True, None)
+                except UsedStoreError as exc:
+                    fresh = UsedApprovalStore(path)
+                    if fresh.verify()[0] is not True or len(fresh.entries()) != 1:
+                        return outcome("deny", "CHAIN", other.spent is True, None)
+                    return outcome(
+                        "deny", exc.reason, other.spent is True, fresh.head_hash(),
+                    )
+            finally:
+                store._os.release()
+        if op == "replace_ledger":
+            ledger_path = os.path.join(directory, "spend.jsonl")
+            wide = SpendPolicy(
+                "CREDITS", 100, 1000, 5000, window_seconds=86400,
+                tools=["buy_credit"],
+            )
+            ledger = SpendLedger(ledger_path)
+            first = human_approval({"buy_credit"})
+            first.id = "su-replace-ledger"
+            first.spend_amount = 10
+            first.spend_currency = "CREDITS"
+            ledger.reserve(first, 10, "CREDITS", FIXED, wide)
+            ledger.commit(first, 10, "CREDITS", FIXED, wide)
+            second = human_approval({"buy_credit"})
+            second.id = "su-replace-ledger-b"
+            second.spend_amount = 10
+            second.spend_currency = "CREDITS"
+            ledger.reserve(second, 10, "CREDITS", FIXED, wide)
+            with open(ledger_path, "rb") as handle:
+                data = handle.read()
+            tmp = ledger_path + ".repl"
+            with open(tmp, "wb") as handle:
+                handle.write(data)
+            os.replace(tmp, ledger_path)
+            try:
+                ledger.commit(second, 10, "CREDITS", FIXED, wide)
+                return outcome("allow", None, second.spent is True, None)
+            except SpendError as exc:
+                ledger.release(second.id)
+                fresh = SpendLedger(ledger_path)
+                if (fresh.verify()[0] is not True or fresh.committed_count() != 1
+                        or second.spent is not False):
+                    return outcome("deny", exc.reason, second.spent is True, None)
+                return outcome("deny", exc.reason, False, fresh.head_hash())
         if op == "symlink":
             store = UsedApprovalStore(path)
             store.consume(_approval("su-symlink"))

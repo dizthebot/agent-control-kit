@@ -40,6 +40,7 @@ ATTACK = "https://attacker.example/x"
 CAP_RUNS = 30
 CAP_PROCS = 4
 ALIAS_PROCS = 8
+REPLACE_RUNS = 50
 
 
 def _context():
@@ -267,6 +268,112 @@ def _same_bytes(left, right):
     with open(right, "rb") as handle:
         two = handle.read()
     return one == two
+
+
+def _replace_copy(path):
+    """Replace path with a new file that has the same bytes."""
+    with open(path, "rb") as handle:
+        data = handle.read()
+    tmp = path + ".repl"
+    with open(tmp, "wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+
+
+def _ledger_holder(ledger_path, amount, now, ready, release, queue):
+    approval = None
+    ledger = None
+    try:
+        policy = SpendPolicy(
+            "CREDITS", 100, 100, 100, window_seconds=86400, tools=["buy_credit"],
+        )
+        ledger = SpendLedger(ledger_path)
+        approval = human_approval({"buy_credit"})
+        approval.spend_amount = amount
+        approval.spend_currency = "CREDITS"
+        ledger.reserve(approval, amount, "CREDITS", now, policy)
+        ready.put("held")
+        release.get(timeout=30)
+        ledger.commit(approval, amount, "CREDITS", now, policy)
+        queue.put(("ok", approval.spent is True))
+    except SpendError as exc:
+        flag = False if approval is None else approval.spent is True
+        queue.put(("holder:" + exc.reason, flag))
+        if ledger is not None and approval is not None:
+            try:
+                ledger.release(approval.id)
+            except Exception:
+                pass
+    except Exception as exc:
+        queue.put(("error:%s:%s" % (type(exc).__name__, exc), False))
+
+
+def _ledger_racer(ledger_path, amount, now, queue):
+    approval = None
+    ledger = None
+    try:
+        policy = SpendPolicy(
+            "CREDITS", 100, 100, 100, window_seconds=86400, tools=["buy_credit"],
+        )
+        ledger = SpendLedger(ledger_path)
+        approval = human_approval({"buy_credit"})
+        approval.spend_amount = amount
+        approval.spend_currency = "CREDITS"
+        ledger.reserve(approval, amount, "CREDITS", now, policy)
+        ledger.commit(approval, amount, "CREDITS", now, policy)
+        queue.put(("ok", approval.spent is True))
+    except SpendError as exc:
+        flag = False if approval is None else approval.spent is True
+        queue.put((exc.reason, flag))
+        if ledger is not None and approval is not None:
+            try:
+                ledger.release(approval.id)
+            except Exception:
+                pass
+    except Exception as exc:
+        queue.put(("error:%s:%s" % (type(exc).__name__, exc), False))
+
+
+def _store_holder(store_path, state, ready, release, queue):
+    approval = None
+    store = None
+    try:
+        store = UsedApprovalStore(store_path)
+        if not store._os.acquire():
+            queue.put(("error:lock", False))
+            return
+        ready.put("held")
+        release.get(timeout=30)
+        approval = _approval_from(state)
+        store.consume(approval)
+        queue.put(("ok", approval.spent is True))
+    except UsedStoreError as exc:
+        flag = False if approval is None else approval.spent is True
+        queue.put(("holder:" + exc.reason, flag))
+    except Exception as exc:
+        queue.put(("error:%s:%s" % (type(exc).__name__, exc), False))
+    finally:
+        if store is not None:
+            try:
+                store._os.release()
+            except Exception:
+                pass
+
+
+def _store_racer(store_path, state, queue):
+    approval = None
+    try:
+        store = UsedApprovalStore(store_path)
+        approval = _approval_from(state)
+        store.consume(approval)
+        queue.put(("ok", approval.spent is True))
+    except UsedStoreError as exc:
+        flag = False if approval is None else approval.spent is True
+        queue.put((exc.reason, flag))
+    except Exception as exc:
+        queue.put(("error:%s:%s" % (type(exc).__name__, exc), False))
 
 
 def _hold_child(path, mode, ready, release):
@@ -1019,6 +1126,115 @@ def test_excl_symlink_times_out():
 
 
 add("the lock-file fallback follows a symlink", test_excl_symlink_times_out)
+
+
+def _replace_pair(holder_target, racer_target, path, holder_args, racer_args):
+    ctx = _context()
+    ready = ctx.Queue()
+    release = ctx.Queue()
+    queue = ctx.Queue()
+    holder = ctx.Process(
+        target=holder_target, args=holder_args + (ready, release, queue),
+    )
+    holder.start()
+    try:
+        held = ready.get(timeout=20)
+        if held != "held":
+            return False
+        _replace_copy(path)
+        racer = ctx.Process(target=racer_target, args=racer_args + (queue,))
+        racer.start()
+        release.put("go")
+        results = _collect(queue, [holder, racer], 2, 30)
+    finally:
+        _stop([holder])
+    if results is None or len(results) != 2:
+        return False
+    return results
+
+
+def _chain_ok(path, kind):
+    if kind == "ledger":
+        book = SpendLedger(path)
+        if book.verify() != (True, "OK"):
+            return False
+        total = sum(entry["amount"] for entry in book.entries())
+        return total <= 100 and total == 60 and book.committed_count() == 1
+    store = UsedApprovalStore(path)
+    if store.verify() != (True, "OK"):
+        return False
+    entries = store.entries()
+    return len(entries) == 1 and entries[0]["approval"] == "replace-store"
+
+
+def test_replace_ledger_while_held():
+    for _run in range(REPLACE_RUNS):
+        directory = tempfile.mkdtemp(prefix="repl-ledger-")
+        try:
+            path = os.path.join(directory, "spend.jsonl")
+            SpendLedger(path)
+            results = _replace_pair(
+                _ledger_holder, _ledger_racer, path,
+                (path, 60, FIXED), (path, 60, FIXED),
+            )
+            if results is False or results is None:
+                return False
+            oks = [item for item in results if item[0] == "ok" and item[1] is True]
+            held_denials = [
+                item for item in results
+                if item[0] == "holder:SPEND_LEDGER_BROKEN" and item[1] is False
+            ]
+            if len(oks) != 1 or len(held_denials) != 1:
+                return False
+            if not _chain_ok(path, "ledger"):
+                return False
+        finally:
+            try:
+                import shutil
+                shutil.rmtree(directory)
+            except OSError:
+                pass
+    return True
+
+
+add("replacing a held ledger does not overspend across 50 runs", test_replace_ledger_while_held)
+
+
+def test_replace_store_while_held():
+    for _run in range(REPLACE_RUNS):
+        directory = tempfile.mkdtemp(prefix="repl-store-")
+        try:
+            path = os.path.join(directory, "used.jsonl")
+            UsedApprovalStore(path)
+            state = _state(human_approval({"write_note"}))
+            state["id"] = "replace-store"
+            results = _replace_pair(
+                _store_holder, _store_racer, path,
+                (path, state), (path, state),
+            )
+            if results is False or results is None:
+                return False
+            oks = [item for item in results if item[0] == "ok"]
+            held_denials = [
+                item for item in results
+                if item[0] == "holder:STORE_INVALID" and item[1] is False
+            ]
+            if len(oks) != 1 or len(held_denials) != 1:
+                return False
+            if oks[0][1] is not False:
+                return False
+            if not _chain_ok(path, "store"):
+                return False
+        finally:
+            try:
+                import shutil
+                shutil.rmtree(directory)
+            except OSError:
+                pass
+    return True
+
+
+add("replacing a held store does not record the approval twice across 50 runs", test_replace_store_while_held)
 
 
 def main():

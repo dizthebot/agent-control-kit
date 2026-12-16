@@ -152,6 +152,24 @@
       "reason": "APPROVAL_ALREADY_USED",
       "spent": false,
       "verdict": "deny"
+    },
+    {
+      "head": "3aac9d0824613afe8b9628303362e4986e513b7029ae8e3138934410cef818cf",
+      "id": "SU-18",
+      "note": "Replacing the store while it is locked fails closed and writes nothing.",
+      "op": "replace_store",
+      "reason": "STORE_INVALID",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "head": "5169783e564f2103c8d27bedd1ac94abc43fdf20019fbb2f7b2a74348609b550",
+      "id": "SU-19",
+      "note": "Replacing the ledger while a reservation is held fails closed and writes nothing.",
+      "op": "replace_ledger",
+      "reason": "SPEND_LEDGER_BROKEN",
+      "spent": false,
+      "verdict": "deny"
     }
   ],
   "nine_line_sha256": "ebfa4ce5beb6564a7ce50848550a351e5f1388bd39e5c9361ca846db07a72b81",

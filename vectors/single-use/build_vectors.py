@@ -37,6 +37,8 @@ CASES = [
     ("SU-15", "A tainted approval id writes nothing and leaves spent false.", "tainted_id"),
     ("SU-16", "The nine-line summary and the spend example keep their hashes.", "anchors"),
     ("SU-17", "A symlink to the store is the same file, and a replay is denied.", "symlink"),
+    ("SU-18", "Replacing the store while it is locked fails closed and writes nothing.", "replace_store"),
+    ("SU-19", "Replacing the ledger while a reservation is held fails closed and writes nothing.", "replace_ledger"),
 ]
 
 

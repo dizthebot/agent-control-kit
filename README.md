@@ -161,7 +161,7 @@ python3 -I -S run_single_use.py
 python3 -I -S vectors/single-use/run_vectors.py
 ```
 
-`run_single_use.py` runs 27 checks, including two processes on one approval, 30 repeats of four processes reserving 60 against a cap of 100, and eight processes opening the store or the ledger through a symlink or a hardlink. The vector run recomputes 17 published decisions. See [docs/SINGLE_USE.md](docs/SINGLE_USE.md). These checks are not a measurement of a deployed assistant.
+`run_single_use.py` runs 29 checks, including two processes on one approval, 30 repeats of four processes reserving 60 against a cap of 100, eight processes opening the store or the ledger through a symlink or a hardlink, and 50 repeats of a replaced file while a reservation is held. The vector run recomputes 19 published decisions. See [docs/SINGLE_USE.md](docs/SINGLE_USE.md). These checks are not a measurement of a deployed assistant.
 
 ## Integrity
 
