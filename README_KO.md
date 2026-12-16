@@ -64,7 +64,7 @@ python3 -I -S run_egress.py
 python3 -I -S run_data_mode.py
 ```
 
-`run_data_mode.py`는 14개 검사를 돌립니다. allow, deny, `max_bytes`, URL에 묶인 승인, 파생된 secret 라벨, 벡터 5.1, 5.3, 5.7, 추가된 목적지 이름, 쓰기 전용 대상 파일이 들어 있습니다.
+`run_data_mode.py`는 18개 검사를 돌립니다. allow, deny, `max_bytes`, URL에 묶인 승인, 파생된 secret 라벨, 벡터 5.1, 5.3, 5.7, 추가된 목적지 이름, 쓰기 전용 파일, 읽기 전용 파일, 그리고 버전 1 파일이 버전 2 로그를 낮추지 않는지가 들어 있습니다. 버전 2에서는 기본이 아닌 포트가 데이터입니다. `http`와 `https`는 데이터가 아닙니다. `max_bytes:N`은 요청을 모아 세는 한도가 아닙니다.
 
 ## 도구 정의 고정
 

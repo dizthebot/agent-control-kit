@@ -36,6 +36,7 @@ from text_rules import TextRuleError, check_summary_text
 X_RESOLVED_TARGET_CHANGED = "X_RESOLVED_TARGET_CHANGED"
 X_RESOLVED_TARGET_INVALID = "X_RESOLVED_TARGET_INVALID"
 X_RESOLVED_TARGET_WRITE_ONLY = "X_RESOLVED_TARGET_WRITE_ONLY"
+X_RESOLVED_TARGET_READ_ONLY = "X_RESOLVED_TARGET_READ_ONLY"
 X_NOFOLLOW_UNAVAILABLE = "X_NOFOLLOW_UNAVAILABLE"
 X_PARAMS_NOT_COPYABLE = "X_PARAMS_NOT_COPYABLE"
 X_TARGET_MISMATCH = "X_TARGET_MISMATCH"
@@ -426,6 +427,27 @@ def _open_read_probe(name, flags, dir_fd, snapshot):
         raise ResolvedTargetError(X_RESOLVED_TARGET_WRITE_ONLY)
 
 
+def _raise_read_only(name, dir_fd, snapshot):
+    """Mode 0400 opens for the read probe and fails the write. Not a swap."""
+    try:
+        st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except OSError:
+        raise ResolvedTargetError(X_RESOLVED_TARGET_CHANGED)
+    read_bits = stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH
+    write_bits = stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
+    read_only = (
+        stat.S_ISREG(st.st_mode)
+        and st.st_nlink == 1
+        and (st.st_mode & write_bits) == 0
+        and (st.st_mode & read_bits) != 0
+    )
+    if not read_only:
+        raise ResolvedTargetError(X_RESOLVED_TARGET_CHANGED)
+    if st.st_dev != snapshot.get("dev") or st.st_ino != snapshot.get("ino"):
+        raise ResolvedTargetError(X_RESOLVED_TARGET_CHANGED)
+    raise ResolvedTargetError(X_RESOLVED_TARGET_READ_ONLY)
+
+
 def write_resolved(snapshot, data):
     """Write bytes to the resolved path. Fail closed without a write.
 
@@ -463,7 +485,12 @@ def write_resolved(snapshot, data):
                 raise ResolvedTargetError(X_RESOLVED_TARGET_INVALID)
             if st.st_dev != snapshot.get("dev") or st.st_ino != snapshot.get("ino"):
                 raise ResolvedTargetError(X_RESOLVED_TARGET_CHANGED)
-            file_fd = os.open(name, os.O_WRONLY | nonblock | flag, dir_fd=dir_fd)
+            try:
+                file_fd = os.open(name, os.O_WRONLY | nonblock | flag, dir_fd=dir_fd)
+            except OSError as exc:
+                if getattr(exc, "errno", None) == errno.EACCES:
+                    _raise_read_only(name, dir_fd, snapshot)
+                raise ResolvedTargetError(X_RESOLVED_TARGET_CHANGED)
             st = os.fstat(file_fd)
             if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:
                 raise ResolvedTargetError(X_RESOLVED_TARGET_INVALID)

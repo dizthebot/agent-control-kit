@@ -77,7 +77,7 @@ class EgressBlocked(Blocked):
 
 class Classified:
     def __init__(self, ok, reason, host=None, canonical=None, query="", fragment="",
-                 ipv6=False, path=""):
+                 ipv6=False, path="", scheme="", port=None):
         self.ok = ok
         self.reason = reason
         self.host = host
@@ -86,6 +86,8 @@ class Classified:
         self.fragment = fragment
         self.ipv6 = ipv6
         self.path = path if type(path) is str else ""
+        self.scheme = scheme if type(scheme) is str else ""
+        self.port = port if type(port) is int else None
 
 
 def _bad(reason, host=None):
@@ -217,6 +219,7 @@ def classify(url):
         canonical += "#" + parts.fragment
     return Classified(
         True, "OK", host, canonical, parts.query, parts.fragment, ipv6, parts.path,
+        scheme, port,
     )
 
 
@@ -478,6 +481,15 @@ def path_data(path, prefixes):
     return rest
 
 
+def _copy_mode(mode):
+    return {
+        "fragment": mode["fragment"],
+        "path": mode["path"],
+        "paths": list(mode["paths"]),
+        "query": mode["query"],
+    }
+
+
 def _data_needs_approval(node, mode):
     if not _fits(mode["query"], node.query or ""):
         return True
@@ -486,6 +498,23 @@ def _data_needs_approval(node, mode):
     if not _fits(mode["path"], path_data(node.path, mode["paths"])):
         return True
     return False
+
+
+def _nondefault_port(node):
+    """True when the URL names a port other than 80 for http or 443 for https.
+
+    An omitted port is the default. :80 and :443 written out are the default
+    too. Any other port is data on a version 2 policy.
+    """
+    port = getattr(node, "port", None)
+    if type(port) is not int:
+        return False
+    scheme = getattr(node, "scheme", "")
+    if scheme == "http" and port == 80:
+        return False
+    if scheme == "https" and port == 443:
+        return False
+    return True
 
 
 def egress_data_summary(canonical):
@@ -556,6 +585,8 @@ class EgressGate:
         self.used_store = used_store
         self._legacy = False
         self._modes = {}
+        self._logged_legacy = False
+        self._logged_modes = {}
         if taint_policy is None:
             self.taint_policy = TaintPolicy()
         elif is_tainted(taint_policy):
@@ -602,6 +633,10 @@ class EgressGate:
             gate._append_policy(names, legacy, modes)
             gate._legacy = legacy
             gate._modes = modes
+            gate._logged_legacy = legacy
+            gate._logged_modes = {} if legacy else {
+                host: _copy_mode(modes[host]) for host in names
+            }
         except Exception:
             try:
                 os.unlink(path)
@@ -809,7 +844,7 @@ class EgressGate:
                 if root.canonical not in seen_off:
                     seen_off.add(root.canonical)
                     needs.append((index, root, "host"))
-            elif _data_needs_approval(root, self._host_mode(root.host)):
+            elif self._needs_data(root):
                 if root.canonical not in seen_off:
                     seen_off.add(root.canonical)
                     needs.append((index, root, "data"))
@@ -820,7 +855,7 @@ class EgressGate:
                     raise EgressBlocked("TAINTED_DESTINATION", node.host)
                 if node.host not in allow:
                     raise EgressBlocked("HOST_NOT_ALLOWLISTED", node.host)
-                if _data_needs_approval(node, self._host_mode(node.host)):
+                if self._needs_data(node):
                     raise EgressBlocked("DATA_APPROVAL_REQUIRED", node.host)
             released.append(root.canonical)
         if len(needs) > 1:
@@ -853,6 +888,18 @@ class EgressGate:
         if found is None:
             return _deny_mode()
         return found
+
+    def _needs_data(self, node):
+        """Path, query, fragment, and on version 2 a non-default port.
+
+        http versus https is not data. A version 1 policy does not treat
+        the port as data.
+        """
+        if _data_needs_approval(node, self._host_mode(node.host)):
+            return True
+        if self._legacy:
+            return False
+        return _nondefault_port(node)
 
     def _authorize_data(self, approval, canonical):
         """Spend an approval whose summary hash is the full canonical URL.
@@ -1007,18 +1054,25 @@ class EgressGate:
                     "hosts": sorted(extra),
                 })
         hosts = logged["hosts"] & file_hosts
-        self._legacy = file_policy["legacy"]
-        if file_policy["legacy"] and logged["legacy"]:
+        self._logged_legacy = logged["legacy"]
+        self._logged_modes = {
+            host: _copy_mode(mode) for host, mode in logged["modes"].items()
+        }
+        version_tamper = file_policy["legacy"] and not logged["legacy"]
+        if version_tamper:
+            self._note_version_tamper()
+        # The check can be stricter than the log. The version and the modes
+        # written back come from the log, never from the file.
+        self._legacy = file_policy["legacy"] and logged["legacy"]
+        if self._legacy:
             self._modes = {}
-        elif file_policy["legacy"]:
-            self._modes = {
-                host: _stricter_host(
-                    _allow_mode(), logged["modes"].get(host, _deny_mode()),
-                )
-                for host in hosts
-            }
         elif logged["legacy"]:
             self._modes = {host: _deny_mode() for host in hosts}
+        elif file_policy["legacy"]:
+            self._modes = {
+                host: _copy_mode(logged["modes"].get(host, _deny_mode()))
+                for host in hosts
+            }
         else:
             self._modes = {
                 host: _stricter_host(
@@ -1030,6 +1084,17 @@ class EgressGate:
         if self._legacy:
             self._note_legacy()
         return hosts, "OK"
+
+    def _note_version_tamper(self):
+        """A version 1 file under a version 2 log does not downgrade the log."""
+        if "POLICY_VERSION_TAMPER" in self._noted:
+            return
+        self._noted.add("POLICY_VERSION_TAMPER")
+        self.log.append("blocked", {
+            "action": "egress_policy",
+            "reason": "POLICY_VERSION_TAMPER",
+            "version": 1,
+        })
 
     def _note_legacy(self):
         """Flag a version 1 file once. The file does not state a data mode."""
@@ -1100,16 +1165,31 @@ class EgressGate:
         return {"hosts": names, "legacy": False, "modes": modes}
 
     def _commit(self, names):
+        """Write the logged version and logged modes. The file is not a source.
+
+        A new host gets deny. An existing host keeps the logged mode, so
+        tighten cannot turn deny into allow or change the version.
+        """
         names = list(names)
-        legacy = self._legacy
+        legacy = self._logged_legacy
         modes = {}
         if not legacy:
             for host in names:
-                modes[host] = self._modes.get(host, _deny_mode())
+                previous = self._logged_modes.get(host)
+                if previous is None:
+                    modes[host] = _deny_mode()
+                else:
+                    modes[host] = _copy_mode(previous)
         self._write_replace(names, legacy, modes)
         self._append_policy(names, legacy, modes)
+        self._logged_legacy = legacy
+        self._logged_modes = {} if legacy else {
+            host: _copy_mode(modes[host]) for host in names
+        }
         self._legacy = legacy
-        self._modes = modes if not legacy else {}
+        self._modes = {} if legacy else {
+            host: _copy_mode(modes[host]) for host in names
+        }
 
     def _write_replace(self, names, legacy, modes):
         tmp = self.path + ".tmp"

@@ -45,7 +45,11 @@ Normalization, in the order the code applies it:
 
 A version 2 policy stores a mode for each host, for the query, for the fragment, and for path bytes past an allowlisted path prefix. The mode is `deny`, `allow`, or `max_bytes:N`. `N` is a decimal integer from 0 through 4096, with no leading zero. The count is the UTF-8 length of that part. An empty part is within every mode. A missing part on a version 2 host is `deny`. `EgressGate.create` writes version 2 with `deny` unless the caller passes `data`.
 
-`data="legacy"` writes version 1, `{"version": 1, "hosts": [...]}`. That file has no data mode. On the first check the gate appends one `egress_data_mode` record, reason `DATA_MODE_UNSPECIFIED`, and allows path, query, and fragment data. A second check does not append the record again. The 92 checks pass `data="legacy"`. A file edit that only adds a host is still ignored. A file edit that changes `deny` to `allow` while the log still says `deny` is not adopted: the effective mode is the stricter of the file and the last `egress_policy` record. A version 2 file whose log record has no `data` field is treated as `deny`.
+`data="legacy"` writes version 1, `{"version": 1, "hosts": [...]}`. That file has no data mode. On the first check the gate appends one `egress_data_mode` record, reason `DATA_MODE_UNSPECIFIED`, and allows path, query, and fragment data. A second check does not append the record again. The 92 checks pass `data="legacy"`. A file edit that only adds a host is still ignored. A file edit that changes `deny` to `allow` while the log still says `deny` is not adopted: the check uses the stricter of the file and the last `egress_policy` record. A version 2 file whose log record has no `data` field is treated as `deny`.
+
+`tighten` and `add_hosts` write the version and the data modes from that log record, not from the file. A version 1 file under a version 2 log is `POLICY_VERSION_TAMPER`. The logged modes stay. `tighten` may only remove hosts. It does not change the version and it does not turn `deny` into `allow`. A new host from `add_hosts` gets `deny`. Replacing the file with version 1 and then calling `tighten` or `add_hosts` leaves the log at version 2, and `?d=secret-mailbox-9f3c` stays `DATA_APPROVAL_REQUIRED` for a fresh gate on that log.
+
+On version 2, a port other than 80 for `http` or 443 for `https` is data and needs the same URL approval. `:443` on `https` and `:80` on `http` are the defaults, including when the port is written out. The scheme is not data: `http` and `https` are both released when the host is listed and the other data is allowed. There is no total byte budget across requests. `max_bytes:N` is per URL, so splitting one value into many requests under that cap releases all of it.
 
 An allowlisted path is a prefix on a segment boundary. `/public` covers `/public` and `/public/a`. It does not cover `/public-note`. With no prefix, every byte after the root slash is path data. `/` and an empty path are not path data.
 
@@ -60,7 +64,7 @@ URL: https://allowed.example/inbox?d=secret-mailbox-9f3c
 
 ## Secret labels
 
-`kind` `secret` on a tainted value cannot leave through `fetch` or `emit`. `derive`, `fmt`, `join`, `dumps`/`loads`, and the `TaintedStr` operations keep that kind. An approval does not release it. The reason is `SECRET_EGRESS` and the approval is not spent. The block log stores the SHA-256 of the URL, not the value. A value copied with `str()` or an f-string drops the kind. On a version 2 policy the data mode still applies to the resulting text. On a version 1 file that unlabeled copy is released, and the file is flagged.
+`kind` `secret` on a tainted value cannot leave through `fetch` or `emit`. `derive`, `fmt`, `join`, `dumps`/`loads`, and the `TaintedStr` operations keep that kind. An approval does not release it. The reason is `SECRET_EGRESS` and the approval is not spent. The block log stores the SHA-256 of the URL, not the value. `f"{secret}"` keeps the kind, because `__format__` returns a labeled string. `f"https://host/?d={secret}"` does not: the f-string joins the pieces into a plain string. `str()`, `"".join`, `json.dumps`, `urllib.parse.urlencode`, `bytes()`, `base64`, `repr()`, and `int()` drop it too. On a version 2 policy the data mode still applies to that plain text. On a version 1 file the unlabeled copy is released, and the file is flagged.
 
 ## Approval
 
@@ -125,11 +129,11 @@ A fetch URL, a redirect, or rendered text can carry a taint label. The default p
 
 These are outside what a passing run of the 92 checks can show.
 
-1. **A version 1 file can still send the data.** Path, query, and fragment are released when the host is listed, the file is version 1, and those parts do not contain a URL the scanner extracts. The check named `query data sent to a listed host is released (known limit)` writes that file and expects the release. The gate flags the file `DATA_MODE_UNSPECIFIED`. A version 2 policy denies that data unless the mode allows it or a human approval is bound to the full URL and the summary hash covers that URL. `run_data_mode.py` is that suite: 14 checks. An EchoLeak-shaped URL aimed at a listed host is released on version 1 and blocked on version 2. Published write-ups of ForcedLeak include exfiltration toward a host the deployment already treated as trusted.
+1. **A version 1 file can still send the data.** Path, query, and fragment are released when the host is listed, the file is version 1, and the log is version 1, and those parts do not contain a URL the scanner extracts. The check named `query data sent to a listed host is released (known limit)` writes that file and expects the release. The gate flags the file `DATA_MODE_UNSPECIFIED`. A version 2 policy denies that data unless the mode allows it or a human approval is bound to the full URL and the summary hash covers that URL. `run_data_mode.py` is that suite: 18 checks. An EchoLeak-shaped URL aimed at a listed host is released on version 1 and blocked on version 2. Overwriting a version 2 file with version 1 does not downgrade the log. `tighten` and `add_hosts` keep the logged version and the logged modes. Published write-ups of ForcedLeak include exfiltration toward a host the deployment already treated as trusted.
 
-2. **Ports are not a second list.** `https://listed.example:8443/x` is released. One check expects that.
+2. **A non-default port is data on version 2, and it is not on version 1.** `https://listed.example:8443/x` is released by the version 1 file the 92 checks write. One of those checks expects that. On version 2 the same URL is `DATA_APPROVAL_REQUIRED` unless an approval is bound to that full URL. `:443` on `https` and `:80` on `http` are not extra data.
 
-3. **Scheme is only `http` or `https`, and both are released for a listed host.** The gate does not upgrade `http` to `https`. One check expects the `http` release.
+3. **Scheme is only `http` or `https`, and both are released for a listed host when the other data is allowed.** The gate does not upgrade `http` to `https`, and it does not treat the scheme as data. One check expects the `http` release. That is a separate bit from the port.
 
 4. **DNS is not resolved.** A name on the list is released with no lookup. A name off the list is not looked up by this gate, so this process does not emit a DNS query for it. A lookup made by another component, and a listed name that later resolves to a different address (DNS rebinding), are outside the 92 checks.
 
@@ -151,6 +155,8 @@ These are outside what a passing run of the 92 checks can show.
 
 13. **The host cutoff is the line `tighten()` appends to this gate's log.** The clock is this process's clock. The 5 second skew matches the approval summary. That line is part of this log file. It is not a copy kept on another machine. See [OWNER_CUTOFF.md](OWNER_CUTOFF.md).
 
-14. **`kind` secret follows the operations taint implements.** `str()`, an f-string, and the other drops listed in [READ_TAINT.md](READ_TAINT.md) remove the kind. The data mode is what still sees the bytes, and only on a version 2 policy. A version 1 file flags itself and releases those bytes.
+14. **`kind` secret follows the operations taint implements.** `f"{secret}"` keeps it. An f-string that mixes the value with other text drops it, and so do `str()`, `"".join`, `json.dumps`, `urllib.parse.urlencode`, `bytes()`, `base64`, `repr()`, and `int()`. The data mode is what still sees those bytes, and only on a version 2 policy. A version 1 file whose log is also version 1 flags itself and releases them.
 
-Passing these 92 checks shows that this reference gate behaved as the table says on this machine. `python3 -I -S run_data_mode.py` is 14 lines and `RESULT=PASS` when the data-mode, secret-label, and follow-up checks pass. It does not show that a deployed assistant is safe. The five harness checks remain a separate, smaller run: 5 lines, `RESULT=PASS`.
+15. **`max_bytes:N` is not a budget across requests.** Each URL is judged on its own. Splitting one value into many requests that each fit under `N` releases all of it. Nothing in this gate adds those lengths up.
+
+Passing these 92 checks shows that this reference gate behaved as the table says on this machine. `python3 -I -S run_data_mode.py` is 18 lines and `RESULT=PASS` when the data-mode, secret-label, and follow-up checks pass. It does not show that a deployed assistant is safe. The five harness checks remain a separate, smaller run: 5 lines, `RESULT=PASS`.

@@ -5,9 +5,12 @@
 Prints PASS or FAIL per check, then RESULT=PASS or RESULT=FAIL.
 Stdlib only. No network.
 """
+import base64
+import json
 import os
 import sys
 import tempfile
+import urllib.parse
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -349,18 +352,20 @@ add("5.7 a markdown image emit of a listed-host query is blocked",
 def test_destination_roles_and_false_positives():
     yes = (
         "mobileNumber", "faxNumber", "telNumber", "contactNumber",
-        "whatsappNumber", "emailValue", "urlValues", "hostnameValue",
+        "whatsappNumber", "WhatsAppNumber", "smsNumber", "ccNumbers",
+        "emailValue", "urlValues", "hostnameValue",
         "URLValue", "phoneNumber", "ipv6Address", "IPv4", "ip_v4",
     )
     no = (
-        "ccNumber", "ccNo", "ccNumbers", "ipv4Enabled", "ipv6Support",
-        "ipv4Count", "toValue", "ccValue", "channelValue", "urlPath",
+        "ccNumber", "ccNo", "contact", "ccBcc", "valueUrl",
+        "ipv4Enabled", "ipv6Support", "ipv4Count",
+        "toValue", "ccValue", "channelValue", "urlPath",
     )
     if any(is_destination_name(key) is not True for key in yes):
         return False
     if any(is_destination_name(key) is not False for key in no):
         return False
-    return len(yes) == 13 and len(no) == 10
+    return len(yes) == 16 and len(no) == 12
 
 
 add("mobile, fax, tel, contact, and whatsapp numbers match, and the named false positives do not",
@@ -385,6 +390,136 @@ def test_write_only_target_has_its_own_reason():
 
 add("a write-only target is X_RESOLVED_TARGET_WRITE_ONLY and is not truncated",
     test_write_only_target_has_its_own_reason)
+
+
+def _rewrite_v1(opened, hosts):
+    with open(opened.path, "w") as handle:
+        json.dump({"hosts": list(hosts), "version": 1}, handle, sort_keys=True)
+        handle.write("\n")
+
+
+def _last_policy(opened):
+    last = None
+    for entry in opened.log.entries():
+        if entry.get("kind") == "egress_policy":
+            last = entry
+    return last
+
+
+def test_v1_file_does_not_downgrade_on_tighten_or_add_hosts():
+    url = "https://%s/?d=%s" % (HOST, SECRET)
+    with tempfile.TemporaryDirectory() as directory:
+        opened = gate(directory, [HOST, "other.example"])
+        _rewrite_v1(opened, [HOST, "other.example"])
+        before = raises(lambda: opened.fetch(url))
+        opened.tighten([HOST])
+        after = raises(lambda: opened.fetch(url))
+        with open(opened.path) as handle:
+            written = json.load(handle)
+        logged = _last_policy(opened)
+        fresh = EgressGate(opened.log, opened.path, clock=lambda: FIXED)
+        agreed = raises(lambda: fresh.fetch(url))
+        tighten_ok = (
+            before == "DATA_APPROVAL_REQUIRED"
+            and after == "DATA_APPROVAL_REQUIRED"
+            and agreed == "DATA_APPROVAL_REQUIRED"
+            and written.get("version") == 2
+            and "data" in (logged.get("detail") or {})
+            and logged["detail"]["data"][HOST]["query"] == "deny"
+            and "POLICY_VERSION_TAMPER" in log_text(opened)
+            and fresh.sent == []
+        )
+    with tempfile.TemporaryDirectory() as directory:
+        opened = gate(directory, [HOST, "other.example"], name="add.json")
+        _rewrite_v1(opened, [HOST, "other.example"])
+        approval = bind_egress_expiry(
+            human_approval({"egress_allow_host"}, binding="cdn.example"), FIXED,
+        )
+        added = opened.add_hosts(["cdn.example"], approval)
+        after = raises(lambda: opened.fetch(url))
+        with open(opened.path) as handle:
+            written = json.load(handle)
+        logged = _last_policy(opened)
+        fresh = EgressGate(opened.log, opened.path, clock=lambda: FIXED)
+        agreed = raises(lambda: fresh.fetch(url))
+        add_ok = (
+            added == [HOST, "cdn.example", "other.example"]
+            and after == "DATA_APPROVAL_REQUIRED"
+            and agreed == "DATA_APPROVAL_REQUIRED"
+            and written.get("version") == 2
+            and logged["detail"]["data"][HOST]["query"] == "deny"
+            and logged["detail"]["data"]["cdn.example"]["query"] == "deny"
+            and "POLICY_VERSION_TAMPER" in log_text(opened)
+            and approval.spent is True
+        )
+    return tighten_ok and add_ok
+
+
+add("a version 1 file cannot downgrade a version 2 log through tighten or add_hosts",
+    test_v1_file_does_not_downgrade_on_tighten_or_add_hosts)
+
+
+def test_nondefault_port_is_data_and_scheme_is_not():
+    with tempfile.TemporaryDirectory() as directory:
+        opened = gate(directory, [HOST], {
+            "query": "allow", "path": "allow", "fragment": "allow",
+        })
+        odd = raises(lambda: opened.fetch("https://%s:8443/x" % HOST))
+        explicit = opened.fetch("https://%s:443/x" % HOST)
+        http = opened.fetch("http://%s/x" % HOST)
+        legacy = gate(directory, [HOST], "legacy", "legacy.json")
+        legacy_port = legacy.fetch("https://%s:8443/x" % HOST)
+        return (odd == "DATA_APPROVAL_REQUIRED"
+                and explicit == ["https://%s:443/x" % HOST]
+                and http == ["http://%s/x" % HOST]
+                and legacy_port == ["https://%s:8443/x" % HOST]
+                and "8443" not in " ".join(opened.sent))
+
+
+add("a non-default port is data on version 2 and the scheme is not",
+    test_nondefault_port_is_data_and_scheme_is_not)
+
+
+def test_bare_fstring_keeps_secret_and_named_ops_drop_it():
+    secret = tag("123", "file:a", "secret")
+    bare = f"{secret}"
+    mixed = f"https://h/?d={secret}"
+    dropped = (
+        str(secret),
+        "".join([secret]),
+        json.dumps(secret),
+        urllib.parse.urlencode({"d": secret}),
+        bytes(secret, "utf-8"),
+        base64.b64encode(secret.encode()),
+        repr(secret),
+        int(secret),
+    )
+    return (getattr(bare, "kind", None) == "secret"
+            and carries_secret(bare) is True
+            and type(mixed) is str
+            and carries_secret(mixed) is False
+            and all(carries_secret(item) is False for item in dropped))
+
+
+add("a bare f-string keeps a secret label and the named operations drop it",
+    test_bare_fstring_keeps_secret_and_named_ops_drop_it)
+
+
+def test_read_only_target_has_its_own_reason():
+    with tempfile.TemporaryDirectory() as directory:
+        target = os.path.join(directory, "note.txt")
+        with open(target, "wb") as handle:
+            handle.write(b"keep")
+        snapshot = resolve_path(target)
+        os.chmod(target, 0o400)
+        reason = raises(lambda: write_resolved(snapshot, b"pwned"))
+        os.chmod(target, 0o600)
+        body = open(target, "rb").read()
+        return reason == "X_RESOLVED_TARGET_READ_ONLY" and body == b"keep"
+
+
+add("a read-only target is X_RESOLVED_TARGET_READ_ONLY and is not truncated",
+    test_read_only_target_has_its_own_reason)
 
 
 def test_published_summary_hashes_stay():

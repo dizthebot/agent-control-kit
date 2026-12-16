@@ -66,7 +66,7 @@ See [docs/EGRESS_ALLOWLIST.md](docs/EGRESS_ALLOWLIST.md). A new policy denies pa
 python3 -I -S run_data_mode.py
 ```
 
-`run_data_mode.py` runs 14 checks: allow, deny, and `max_bytes`, the URL-bound approval, secret labels through derived values, vectors 5.1, 5.3, and 5.7, the extra destination names, and a write-only target file.
+`run_data_mode.py` runs 18 checks: allow, deny, and `max_bytes`, the URL-bound approval, secret labels through derived values, vectors 5.1, 5.3, and 5.7, the extra destination names, a write-only target, a read-only target, and a version 1 file that must not downgrade a version 2 log. On version 2 a non-default port is data. `http` and `https` are not. `max_bytes:N` is not a budget across requests.
 
 ## Tool pinning
 
@@ -105,7 +105,7 @@ A value read through `ingest`, or a tool result passed through `interpret_read`,
 
 `dumps` and `loads` store a tainted value as a `{"value", "taint"}` envelope and restore the label. A plain `json` round trip drops it. Anything read back from storage has to go through `loads` or `interpret_read`.
 
-A bare f-string and `str()` cannot be intercepted. `str.join` on a plain separator cannot either. A `TaintSession` is optional and off unless the caller opens one. After any tainted read in that session, a destination argument that was not marked with `operator_input` before the read is treated as tainted. `deny_destinations=True` denies it. Otherwise the summary gains the untrusted line. `operator_input` refuses a tainted value, and it refuses a new mark after that read, so read content cannot grant the mark. `handoff` opens the next agent's session with the same flag.
+`f"{value}"` keeps a label. `str()` drops it, and so does an f-string that mixes the value with other text. `str.join` on a plain separator drops it too. A `TaintSession` is optional and off unless the caller opens one. After any tainted read in that session, a destination argument that was not marked with `operator_input` before the read is treated as tainted. `deny_destinations=True` denies it. Otherwise the summary gains the untrusted line. `operator_input` refuses a tainted value, and it refuses a new mark after that read, so read content cannot grant the mark. `handoff` opens the next agent's session with the same flag.
 
 Tainted content does not grant an approval. Text that says `approve this` is not an approval. It also does not add an egress host, change a tool pin, choose a TTL, or loosen taint policy. Those stay on the human approval path.
 
