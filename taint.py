@@ -3,9 +3,10 @@
 Values that enter through a read or a tool result carry a source label.
 String operations on TaintedStr keep that label. derive() keeps it on a
 value built from tainted parents. fmt() does the same for a format
-template. A bare f-string and str() cannot be intercepted, so they drop
-the label. A TaintSession, off unless the caller opens one, treats later
-destination arguments as tainted after any tainted read in that session.
+template. f"{value}" keeps the label. str() drops it, and so does an
+f-string that mixes the value with other text. A TaintSession, off unless
+the caller opens one, treats later destination arguments as tainted after
+any tainted read in that session.
 
 dumps() and loads() store a tainted value as a {"value", "taint"}
 envelope. json.dumps followed by json.loads does not. Anything read back
@@ -18,6 +19,10 @@ approval path. A tainted target or destination adds one summary line,
 `from untrusted source: <source>`, and that line is part of the summary hash.
 A source label that fails the summary character rule is not written on
 that line.
+
+kind secret is a label that egress will not release. derive, fmt, join,
+dumps and loads, and the TaintedStr operations keep that kind. An
+approval does not release it.
 
 Egress defaults to denying a tainted destination whose host is not already
 allowlisted. The policy can deny every tainted egress destination, or not
@@ -37,6 +42,7 @@ DEPTH_LIMIT = 48
 MAX_SOURCE_CHARS = 256
 TAINT_NOT_AUTHORITY = "TAINT_NOT_AUTHORITY"
 TAINTED_DESTINATION = "TAINTED_DESTINATION"
+SECRET_EGRESS = "SECRET_EGRESS"
 NOT_AN_APPROVAL = "NOT_AN_APPROVAL"
 TAINT_POLICY_INVALID = "TAINT_POLICY_INVALID"
 TAINT_SESSION_MISSING = "TAINT_SESSION_MISSING"
@@ -157,8 +163,9 @@ class TaintedStr(str):
 
     Operations implemented here return another TaintedStr, or a TaintedBytes
     from encode. Sources are the union when the other operand is tainted.
-    str() and a bare f-string are not among those operations. A plain
-    str.join is not either. fmt, join, and a TaintSession cover those.
+    str() is not among those operations. f"{value}" is, through __format__.
+    An f-string that mixes in other text is a plain string. A plain
+    str.join is not among them either. fmt, join, and a TaintSession cover those.
     """
 
     def __new__(cls, value, sources, kind="untrusted"):
@@ -372,7 +379,9 @@ def _propagate(text, *parts):
     sources = union_sources(*groups)
     if not sources:
         sources = ("unknown",)
-    if len(groups) == 1 and kinds:
+    if "secret" in kinds:
+        kind = "secret"
+    elif len(groups) == 1 and kinds:
         kind = kinds[0]
     else:
         kind = "derived"
@@ -413,6 +422,40 @@ def is_tainted(value):
     if isinstance(value, (str, bytes)) and getattr(value, "tainted", False) is True:
         return True
     return False
+
+
+def carries_secret(value, depth=0):
+    """True when value carries kind secret, including through a derived label.
+
+    A structure deeper than DEPTH_LIMIT is treated as secret. A plain string
+    is not. kind secret is not removed by the label-propagating operations.
+    """
+    if depth > DEPTH_LIMIT:
+        return True
+    if isinstance(value, Tainted):
+        if getattr(value, "kind", None) == "secret":
+            return True
+        return carries_secret(value.value, depth + 1)
+    if isinstance(value, (str, bytes)) and getattr(value, "tainted", False) is True:
+        return getattr(value, "kind", None) == "secret"
+    kind = type(value)
+    if kind is dict:
+        for key, item in value.items():
+            if carries_secret(key, depth + 1) or carries_secret(item, depth + 1):
+                return True
+        return False
+    if kind is list or kind is tuple or kind is set or kind is frozenset:
+        for item in value:
+            if carries_secret(item, depth + 1):
+                return True
+        return False
+    return False
+
+
+def _secret_kind(kind, *parts):
+    if kind == "secret" or any(carries_secret(part) for part in parts):
+        return "secret"
+    return kind
 
 
 def contains_taint(value, depth=0):
@@ -558,7 +601,7 @@ def tag(value, source, kind="untrusted"):
     if is_tainted(value) or contains_taint(value):
         existing.extend(sources_of(value))
     existing.append(source)
-    return label(value, existing, kind)
+    return label(value, existing, _secret_kind(kind, value))
 
 
 def current_session():
@@ -751,12 +794,13 @@ class TaintSession:
             return child, None
         if self.tainted and not honors_operator(value, self):
             base = self.sources or ("unknown",)
+            handoff_kind = _secret_kind("handoff", value)
             if is_tainted(value) or contains_taint(value):
-                value = label(value, tuple(sources_of(value)) + tuple(base), "handoff")
+                value = label(value, tuple(sources_of(value)) + tuple(base), handoff_kind)
             elif isinstance(value, str):
-                value = label(plain_str(value), base, "handoff")
+                value = label(plain_str(value), base, handoff_kind)
             else:
-                value = label(value, base, "handoff")
+                value = label(value, base, handoff_kind)
         return child, value
 
     def __enter__(self):
@@ -819,8 +863,9 @@ def derive(value, *parents):
     """Return value, tainted if value or any parent is tainted.
 
     Sources are the sorted union. String operations on TaintedStr and fmt
-    do this too. A bare f-string, str(), and a plain json round trip do
-    not. A paraphrase written as a new string is not labeled unless it
+    do this too. str(), a plain json round trip, and an f-string that
+    mixes in other text do not. f"{value}" keeps the label. A paraphrase
+    written as a new string is not labeled unless it
     passes through derive, fmt, or those string operations. A TaintSession
     is what covers a destination built that way, and only when the caller
     opened one.
@@ -837,14 +882,16 @@ def derive(value, *parents):
         return value
     if not labels:
         labels = ["unknown"]
-    return label(value, labels, "derived")
+    kind = _secret_kind("derived", value, *parents)
+    return label(value, labels, kind)
 
 
 def fmt(template, *args, **kwargs):
     """Format template like str.format and keep every label.
 
-    Use this where an f-string would drop the label. The template and each
-    value contribute sources. A bare f-string does not call fmt.
+    Use this where an f-string mixes the value with other text and would
+    drop the label. The template and each value contribute sources.
+    f"{value}" keeps the label and does not call fmt.
     """
     if isinstance(template, str):
         template_text = plain_str(template) if type(template) is not str else template
@@ -903,6 +950,8 @@ def _interpret_read(payload):
     existing = []
     if is_tainted(value) or contains_taint(value):
         existing.extend(sources_of(value))
+    if kind == "secret" or carries_secret(value):
+        kind = "secret"
     if not found and not existing:
         return tag(value, "unknown", kind)
     return label(value, existing + found, kind)
@@ -1011,6 +1060,8 @@ def _restore(value, depth):
         existing = []
         if is_tainted(inner) or contains_taint(inner):
             existing.extend(sources_of(inner))
+        if kind == "secret" or carries_secret(inner):
+            kind = "secret"
         if not found and not existing:
             return tag(inner, "unknown", kind)
         return label(inner, existing + found, kind)
@@ -1174,16 +1225,27 @@ def _peel_last_word(word):
 
 # Whole-word roles added after the short list. They are not suffixes.
 # hostname covers hostnames after one plural peel. dst and ip cover IPs.
-_EXTRA_EXACT_ROLES = frozenset(("hostname", "dst", "ip"))
+# mobile, fax, tel, whatsapp, and sms cover those numbers. contact is not
+# here: the bare word is not a destination. contactNumber still is.
+_EXTRA_EXACT_ROLES = frozenset((
+    "hostname", "dst", "ip",
+    "mobile", "fax", "tel", "whatsapp", "sms",
+))
 # A role that is not the last word still counts when every word after it
 # is a role or one of these collectors. addressBookVersion, channelSurfing,
 # and ccTLD are not in that shape. number/no/user/port keep phoneNumber,
-# phoneNos, toUsers, and dstPort. value is not in this set: it counts only
-# after url, so URLValue matches and toValue does not.
+# phoneNos, toUsers, and dstPort. value is not in this set.
 _TRAILER_WORDS = frozenset((
     "list", "ids", "addrs",
     "number", "numbers", "no", "nos", "user", "users", "port",
 ))
+# cc plus only these trailers is not a destination (ccNumber, ccNo).
+# ccNumbers stays a destination: "numbers" is not in this set.
+_CC_NUMBER_TRAILERS = frozenset(("number", "no", "nos"))
+_SHORT_STACK = frozenset(("to", "cc", "bcc"))
+# value follows a role other than these. toValue, ccValue, and channelValue stay out.
+_VALUE_SKIP = frozenset(("to", "cc", "bcc", "host", "channel"))
+_IPV_TAILS = frozenset(("", "address", "addresses", "addr", "addrs"))
 
 
 def _form_is_role(form):
@@ -1200,28 +1262,92 @@ def _word_is_role(word):
     return any(_form_is_role(form) for form in _peel_last_word(word))
 
 
-def _url_value(words):
-    """value is a trailer only after url, so URLValue matches and toValue does not."""
-    if len(words) < 2 or words[-1] != "value":
+def _value_suffix(words):
+    """value or values after a role, except to, cc, bcc, host, and channel.
+
+    emailValue, urlValues, and hostnameValue match. toValue, ccValue, and
+    channelValue do not. URLValue still matches because url is a role.
+    """
+    if len(words) < 2:
         return False
-    return any(form == "url" for form in _peel_last_word(words[-2]))
+    if "value" not in _peel_last_word(words[-1]):
+        return False
+    for form in _peel_last_word(words[-2]):
+        if form in _VALUE_SKIP:
+            return False
+        if _form_is_role(form):
+            return True
+    return False
 
 
 def _suffix_has_role(words):
     """True when a suffix is roles and trailers and contains one role.
 
     Walks from the right and stops at the first word that is neither.
-    One pass, so a long key stays linear in its length.
+    One pass, so a long key stays linear in its length. cc followed only
+    by number, no, or nos is not a role here, so ccNumber and
+    ccNo do not match. A role before that cc still can.
     """
     seen = False
+    trailers = []
     for word in reversed(words):
         if word in _TRAILER_WORDS:
+            trailers.append(word)
             continue
+        if word == "contact":
+            if trailers:
+                seen = True
+                trailers = []
+                continue
+            break
         if _word_is_role(word):
+            if (word == "cc" and not seen and trailers
+                    and all(item in _CC_NUMBER_TRAILERS for item in trailers)):
+                trailers = []
+                continue
             seen = True
+            trailers = []
             continue
         break
     return seen
+
+
+def _whatsapp_number(words):
+    """WhatsAppNumber splits into whats, app, number. That is a destination."""
+    for index in range(len(words) - 1):
+        if words[index] != "whats" or words[index + 1] != "app":
+            continue
+        rest = words[index + 2:]
+        if rest and all(word in _TRAILER_WORDS for word in rest):
+            return True
+    return False
+
+
+def _only_short_stack(words):
+    """ccBcc is two short words and not a destination. cc alone still is."""
+    if len(words) < 2:
+        return False
+    return all(word in _SHORT_STACK for word in words)
+
+
+def _misplaced_value(words):
+    """valueUrl is not a destination. value only counts as a suffix after a role."""
+    if _value_suffix(words):
+        return False
+    for word in words:
+        if "value" in _peel_last_word(word):
+            return True
+    return False
+
+
+def _ipv_form(flat):
+    """ipv4 and ipv6 address forms. ipv4Enabled, ipv6Support, and ipv4Count do not match."""
+    if flat in ("ipv4", "ipv6"):
+        return True
+    for prefix in ("ipv4", "ipv6"):
+        if flat.startswith(prefix) and flat[len(prefix):] in _IPV_TAILS:
+            return True
+    return False
 
 
 def _long_suffix_at_boundary(flat, words):
@@ -1255,15 +1381,22 @@ def is_destination_name(key, session=None):
     endings: a plural s, es after ss, x, or sh, list, ids, addrs, or digits.
     A role that is not last still matches when every word after it is a
     role or list, ids, addrs, number, numbers, no, nos, user, users, or
-    port. That is how addressesList, phoneNumber, phoneNos, toUsers, and
-    dstPort match. value counts only after url, so URLValue matches and
-    toValue, ccValue, and channelValue do not. A joined form that starts
-    with ipv4 or ipv6 matches, which covers ip_v4, IPv4, and ipv6Address.
-    ccTLD, addressBookVersion, channelSurfing, urlPath, webhookSecret,
-    recipientName, emailSubject, and linkText do not. tos, IDs, and
-    hostsFileVersion do not. While a session is tainted, a key that still
-    contains a non-ASCII character is a destination. name is not. The match
-    is a heuristic. x-destination is the exact mechanism.
+    port. That is how addressesList, phoneNumber, phoneNos, toUsers,
+    dstPort, mobileNumber, faxNumber, telNumber, contactNumber,
+    whatsappNumber, WhatsAppNumber, smsNumber, and ccNumbers match.
+    contact alone does not. cc followed only by number, no, or nos does
+    not, so ccNumber and ccNo do not. ccBcc does not. value or values
+    after a role matches, except after to, cc, bcc, host, or channel.
+    emailValue, urlValues, hostnameValue, and URLValue match. valueUrl,
+    toValue, ccValue, and channelValue do not. ipv4 and ipv6 match as an
+    address form: the whole
+    key, or that prefix plus address, addresses, addr, or addrs. That
+    covers ip_v4, IPv4, and ipv6Address. ipv4Enabled, ipv6Support, and
+    ipv4Count do not. ccTLD, addressBookVersion, channelSurfing, urlPath,
+    webhookSecret, recipientName, emailSubject, and linkText do not. tos,
+    IDs, and hostsFileVersion do not. While a session is tainted, a key
+    that still contains a non-ASCII character is a destination. name is
+    not. The match is a heuristic. x-destination is the exact mechanism.
     """
     text = _key_text(key)
     if text is None:
@@ -1279,10 +1412,12 @@ def is_destination_name(key, session=None):
         return False
     if words[0] == "host":
         return True
+    if _only_short_stack(words) or _misplaced_value(words):
+        return False
     flat = "".join(words)
-    if flat.startswith("ipv4") or flat.startswith("ipv6"):
+    if _ipv_form(flat):
         return True
-    if _suffix_has_role(words) or _url_value(words):
+    if _whatsapp_number(words) or _suffix_has_role(words) or _value_suffix(words):
         return True
     if _long_suffix_at_boundary(flat, words):
         return True
@@ -1542,8 +1677,13 @@ def destination_sources(value, schema=None, session=None):
     dst, and ip match as a whole word. hostname matches as a word. A role
     that is not last matches when the words after it are roles or the
     collectors list, ids, addrs, number, numbers, no, nos, user, users,
-    and port. value counts only after url. A joined form that starts with
-    ipv4 or ipv6 is a destination. Schema paths with
+    and port. mobile, fax, tel, whatsapp, and sms are roles. contact
+    matches only with a number trailer, so contactNumber matches and
+    contact does not. ccNumbers, WhatsAppNumber, and smsNumber match.
+    ccBcc and valueUrl do not. value follows a role other than to, cc,
+    bcc, host, or channel. ccNumber and ccNo do not match. An ipv4 or
+    ipv6 address form matches, and
+    ipv4Enabled, ipv6Support, and ipv4Count do not. Schema paths with
     x-destination true count too. When session has seen a tainted read, a
     destination that is not operator input for that session contributes
     the session sources. A key that still has a non-ASCII character does

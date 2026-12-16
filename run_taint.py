@@ -103,7 +103,7 @@ def gate(hosts, policy=None):
     directory = tempfile.mkdtemp()
     log = FailureLog(os.path.join(directory, "failures.log"))
     path = os.path.join(directory, "egress-allowlist.json")
-    opened = EgressGate.create(log, path, list(hosts), policy)
+    opened = EgressGate.create(log, path, list(hosts), policy, data="legacy")
     opened._directory = directory
     return opened
 

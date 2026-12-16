@@ -21,6 +21,18 @@ The default policy denies it when the host is not already allowlisted, and
 does not spend an approval on that deny. A tainted host list cannot add a
 host. ingest() returns the text labeled with a source. It still does not fetch.
 
+A value whose taint kind is secret cannot leave through fetch or emit.
+That includes a value derived from a secret label. An approval does not
+release it. The reason is SECRET_EGRESS and the approval is not spent.
+
+Path, query, and fragment data on a listed host follow a per-host data
+mode: deny, allow, or max_bytes:N. A new policy defaults to deny. Sending
+data that the mode does not allow takes a human approval bound to that
+exact canonical URL. The egress summary shows that URL, and summary_hash
+is the SHA-256 of that summary. A version 1 policy file does not state a
+mode. It is flagged DATA_MODE_UNSPECIFIED and still allows that data.
+That is the file the earlier checks write.
+
 A used-approval store is optional. When it is attached, a fetch, a render,
 or an added host records the approval in that file before the effect. A
 second consumer is denied and the approval is not spent. No store means
@@ -64,7 +76,8 @@ class EgressBlocked(Blocked):
 
 
 class Classified:
-    def __init__(self, ok, reason, host=None, canonical=None, query="", fragment="", ipv6=False):
+    def __init__(self, ok, reason, host=None, canonical=None, query="", fragment="",
+                 ipv6=False, path="", scheme="", port=None):
         self.ok = ok
         self.reason = reason
         self.host = host
@@ -72,6 +85,9 @@ class Classified:
         self.query = query
         self.fragment = fragment
         self.ipv6 = ipv6
+        self.path = path if type(path) is str else ""
+        self.scheme = scheme if type(scheme) is str else ""
+        self.port = port if type(port) is int else None
 
 
 def _bad(reason, host=None):
@@ -201,7 +217,10 @@ def classify(url):
         canonical += "?" + parts.query
     if parts.fragment:
         canonical += "#" + parts.fragment
-    return Classified(True, "OK", host, canonical, parts.query, parts.fragment, ipv6)
+    return Classified(
+        True, "OK", host, canonical, parts.query, parts.fragment, ipv6, parts.path,
+        scheme, port,
+    )
 
 
 def _prep_emit(text):
@@ -289,6 +308,253 @@ def _normalize_many(hosts):
     return sorted(set(out))
 
 
+_MODE_KEYS = ("query", "path", "fragment")
+_DATA_KEYS = frozenset(("query", "path", "fragment", "paths"))
+
+
+def _allow_mode():
+    return {"fragment": "allow", "path": "allow", "paths": [], "query": "allow"}
+
+
+def _deny_mode():
+    return {"fragment": "deny", "path": "deny", "paths": [], "query": "deny"}
+
+
+def _parse_mode_token(value):
+    if value == "allow" or value == "deny":
+        return value
+    if type(value) is not str or not value.startswith("max_bytes:"):
+        raise EgressBlocked("DATA_MODE_INVALID")
+    number = value[len("max_bytes:"):]
+    if not number.isdigit() or (len(number) > 1 and number.startswith("0")):
+        raise EgressBlocked("DATA_MODE_INVALID")
+    size = int(number)
+    if size > MAX_URL_LEN:
+        raise EgressBlocked("DATA_MODE_INVALID")
+    return "max_bytes:%d" % size
+
+
+def _parse_paths(value):
+    if value is None:
+        return []
+    if type(value) is not list or len(value) > 64:
+        raise EgressBlocked("DATA_MODE_INVALID")
+    out = []
+    for item in value:
+        if type(item) is not str or len(item) > 512 or not item.startswith("/"):
+            raise EgressBlocked("DATA_MODE_INVALID")
+        if item != "/" and item.endswith("/"):
+            raise EgressBlocked("DATA_MODE_INVALID")
+        if ".." in item or "//" in item or "\\" in item or "?" in item or "#" in item:
+            raise EgressBlocked("DATA_MODE_INVALID")
+        out.append(item)
+    return sorted(set(out))
+
+
+def _parse_host_mode(spec):
+    """One host's modes. A missing part is deny. paths defaults to empty."""
+    if type(spec) is not dict or not set(spec) <= _DATA_KEYS:
+        raise EgressBlocked("DATA_MODE_INVALID")
+    mode = _deny_mode()
+    for key in _MODE_KEYS:
+        if key in spec:
+            mode[key] = _parse_mode_token(spec[key])
+    if "paths" in spec:
+        mode["paths"] = _parse_paths(spec["paths"])
+    return mode
+
+
+def _modes_for_create(names, data):
+    """(modes, legacy). data 'deny' or omitted is the closed default.
+
+    'legacy' writes a version 1 file with no data modes. Any other dict
+    is version 2. A dict of mode keys applies to every host. A dict of
+    host names applies per host. Omitted parts are deny.
+    """
+    if data is None or data == "deny":
+        return {host: _deny_mode() for host in names}, False
+    if data == "legacy":
+        return {}, True
+    if type(data) is not dict:
+        raise EgressBlocked("DATA_MODE_INVALID")
+    if set(data) <= _DATA_KEYS and (set(data) & _DATA_KEYS or data == {}):
+        return {host: _parse_host_mode(data) for host in names}, False
+    modes = {}
+    for host in names:
+        spec = data.get(host, {})
+        modes[host] = _parse_host_mode(spec)
+    extra = set(data) - set(names)
+    if extra:
+        raise EgressBlocked("DATA_MODE_INVALID")
+    return modes, False
+
+
+def _parse_data_map(raw, hosts):
+    if type(raw) is not dict:
+        raise EgressBlocked("DATA_MODE_INVALID")
+    modes = {}
+    for host in hosts:
+        spec = raw.get(host)
+        if spec is None:
+            modes[host] = _deny_mode()
+            continue
+        modes[host] = _parse_host_mode(spec)
+    if set(raw) - set(hosts):
+        raise EgressBlocked("DATA_MODE_INVALID")
+    return modes
+
+
+def _mode_limit(token):
+    """None means allow. -1 means deny. Otherwise a max_bytes limit."""
+    if token == "allow":
+        return None
+    if token == "deny":
+        return -1
+    return int(token.split(":", 1)[1])
+
+
+def _stricter_token(left, right):
+    left_limit = _mode_limit(left)
+    right_limit = _mode_limit(right)
+    if left_limit is None:
+        return right
+    if right_limit is None:
+        return left
+    if left_limit < right_limit:
+        return left
+    return right
+
+
+def _stricter_paths(left, right):
+    """Fewer prefixes is stricter. An empty list counts every path byte."""
+    if not left or not right:
+        return []
+    return sorted(set(left) & set(right))
+
+
+def _stricter_host(left, right):
+    return {
+        "fragment": _stricter_token(left["fragment"], right["fragment"]),
+        "path": _stricter_token(left["path"], right["path"]),
+        "paths": _stricter_paths(left["paths"], right["paths"]),
+        "query": _stricter_token(left["query"], right["query"]),
+    }
+
+
+def _fits(token, data):
+    if data == "":
+        return True
+    limit = _mode_limit(token)
+    if limit is None:
+        return True
+    if limit < 0:
+        return False
+    return len(data.encode("utf-8")) <= limit
+
+
+def path_data(path, prefixes):
+    """Bytes of the path past the longest allowlisted prefix.
+
+    An empty prefix list treats everything after the root slash as data.
+    A prefix matches on a segment boundary. '/public' covers '/public'
+    and '/public/a', and does not cover '/public-note'.
+    """
+    if type(path) is not str or path in ("", "/"):
+        return ""
+    body = path[1:] if path.startswith("/") else path
+    if not prefixes:
+        return body
+    best = None
+    for prefix in prefixes:
+        if prefix == "/":
+            if best is None:
+                best = prefix
+            continue
+        if path == prefix or path.startswith(prefix + "/"):
+            if best is None or len(prefix) > len(best):
+                best = prefix
+    if best is None or best == "/":
+        return body
+    rest = path[len(best):]
+    if rest.startswith("/"):
+        rest = rest[1:]
+    return rest
+
+
+def _copy_mode(mode):
+    return {
+        "fragment": mode["fragment"],
+        "path": mode["path"],
+        "paths": list(mode["paths"]),
+        "query": mode["query"],
+    }
+
+
+def _data_needs_approval(node, mode):
+    if not _fits(mode["query"], node.query or ""):
+        return True
+    if not _fits(mode["fragment"], node.fragment or ""):
+        return True
+    if not _fits(mode["path"], path_data(node.path, mode["paths"])):
+        return True
+    return False
+
+
+def _nondefault_port(node):
+    """True when the URL names a port other than 80 for http or 443 for https.
+
+    An omitted port is the default. :80 and :443 written out are the default
+    too. Any other port is data on a version 2 policy.
+    """
+    port = getattr(node, "port", None)
+    if type(port) is not int:
+        return False
+    scheme = getattr(node, "scheme", "")
+    if scheme == "http" and port == 80:
+        return False
+    if scheme == "https" and port == 443:
+        return False
+    return True
+
+
+def egress_data_summary(canonical):
+    """Two-line summary. The full canonical URL is the second line.
+
+    This is not the nine-line tool summary. The hash of this text is what
+    a data-mode approval stores.
+    """
+    from taint import contains_taint, is_tainted
+    if is_tainted(canonical) or contains_taint(canonical):
+        raise EgressBlocked("TAINT_NOT_AUTHORITY")
+    if type(canonical) is not str or canonical == "" or len(canonical) > MAX_URL_LEN:
+        raise EgressBlocked("MALFORMED_URL")
+    if "\n" in canonical or "\r" in canonical:
+        raise EgressBlocked("MALFORMED_URL")
+    return "Approve one egress.\nURL: %s\n" % canonical
+
+
+def egress_data_summary_hash(canonical):
+    return _sha(egress_data_summary(canonical))
+
+
+def bind_egress_data_summary(approval, canonical):
+    """Store the canonical URL as binding and the summary hash. Does not spend.
+
+    The summary text shows that URL. A later call still needs issued_at
+    and expires_at from bind_egress_expiry. A second call that finds
+    summary_hash already set is APPROVAL_SUMMARY_ALREADY_SET and leaves
+    the stored hash.
+    """
+    if approval is None:
+        raise EgressBlocked("APPROVAL_REQUIRED")
+    if getattr(approval, "summary_hash", None) is not None:
+        raise EgressBlocked("APPROVAL_SUMMARY_ALREADY_SET")
+    text_hash = egress_data_summary_hash(canonical)
+    approval.binding = canonical
+    approval.summary_hash = text_hash
+    return approval
+
+
 class EgressGate:
     """Owner allowlist plus the check that runs before a fetch, a render, or a redirect."""
 
@@ -317,6 +583,10 @@ class EgressGate:
             if not isinstance(used_store, UsedApprovalStore):
                 raise EgressBlocked("STORE_INVALID")
         self.used_store = used_store
+        self._legacy = False
+        self._modes = {}
+        self._logged_legacy = False
+        self._logged_modes = {}
         if taint_policy is None:
             self.taint_policy = TaintPolicy()
         elif is_tainted(taint_policy):
@@ -328,9 +598,15 @@ class EgressGate:
 
     @classmethod
     def create(cls, log, path, hosts, taint_policy=None, clock=None,
-               revocation=None, used_store=None):
-        """Owner setup. Refuses to replace a policy file or an existing policy record."""
+               revocation=None, used_store=None, data="deny"):
+        """Owner setup. Refuses to replace a policy file or an existing policy record.
+
+        data defaults to deny: a version 2 file, query, path, and fragment
+        deny, no allowlisted path. data='legacy' writes version 1, which
+        does not state a mode and is flagged DATA_MODE_UNSPECIFIED.
+        """
         names = _normalize_many(hosts)
+        modes, legacy = _modes_for_create(names, data)
         if os.path.exists(path):
             raise EgressBlocked("POLICY_EXISTS")
         if any(entry.get("kind") == "egress_policy" for entry in log.entries()):
@@ -344,7 +620,7 @@ class EgressGate:
         try:
             with os.fdopen(fd, "w") as handle:
                 fd = None
-                handle.write(_file_text(names))
+                handle.write(_policy_text(names, legacy, modes))
         except Exception:
             if fd is not None:
                 os.close(fd)
@@ -354,7 +630,13 @@ class EgressGate:
                 pass
             raise
         try:
-            gate._append_policy(names)
+            gate._append_policy(names, legacy, modes)
+            gate._legacy = legacy
+            gate._modes = modes
+            gate._logged_legacy = legacy
+            gate._logged_modes = {} if legacy else {
+                host: _copy_mode(modes[host]) for host in names
+            }
         except Exception:
             try:
                 os.unlink(path)
@@ -387,7 +669,14 @@ class EgressGate:
         return node.canonical
 
     def fetch(self, url, approval=None, redirects=()):
-        from taint import is_tainted, sources_of, union_sources, untaint
+        from taint import carries_secret, is_tainted, sources_of, union_sources, untaint
+        if carries_secret(url) or carries_secret(redirects):
+            sample = untaint(url) if is_tainted(url) else url
+            self._block_log(
+                "egress_fetch", "SECRET_EGRESS",
+                sample if isinstance(sample, str) else "", None,
+            )
+            raise EgressBlocked("SECRET_EGRESS")
         sources = sources_of(url)
         if is_tainted(url):
             url = untaint(url)
@@ -407,7 +696,14 @@ class EgressGate:
         )
 
     def emit(self, text, approval=None):
-        from taint import is_tainted, sources_of, untaint
+        from taint import carries_secret, is_tainted, sources_of, untaint
+        if carries_secret(text):
+            raw = untaint(text) if is_tainted(text) else text
+            self._block_log(
+                "egress_emit", "SECRET_EGRESS",
+                raw if isinstance(raw, str) else "", None,
+            )
+            raise EgressBlocked("SECRET_EGRESS")
         sources = sources_of(text)
         raw = untaint(text) if is_tainted(text) else text
         try:
@@ -535,7 +831,7 @@ class EgressGate:
         tainted = bool(sources)
         mode = self._taint_mode() if tainted else None
         released = []
-        off = []
+        needs = []
         seen_off = set()
         for index, url in enumerate(urls):
             nodes = walk(url)
@@ -547,7 +843,11 @@ class EgressGate:
             if root.host not in allow:
                 if root.canonical not in seen_off:
                     seen_off.add(root.canonical)
-                    off.append((index, root))
+                    needs.append((index, root, "host"))
+            elif self._needs_data(root):
+                if root.canonical not in seen_off:
+                    seen_off.add(root.canonical)
+                    needs.append((index, root, "data"))
             for node in nodes[1:]:
                 if not node.ok:
                     raise EgressBlocked(node.reason, node.host)
@@ -555,16 +855,23 @@ class EgressGate:
                     raise EgressBlocked("TAINTED_DESTINATION", node.host)
                 if node.host not in allow:
                     raise EgressBlocked("HOST_NOT_ALLOWLISTED", node.host)
+                if self._needs_data(node):
+                    raise EgressBlocked("DATA_APPROVAL_REQUIRED", node.host)
             released.append(root.canonical)
-        if len(off) > 1:
-            raise EgressBlocked("APPROVAL_REQUIRED", off[0][1].host)
-        if len(off) == 1:
-            index, node = off[0]
+        if len(needs) > 1:
+            raise EgressBlocked("APPROVAL_REQUIRED", needs[0][1].host)
+        if len(needs) == 1:
+            index, node, kind = needs[0]
             if approval is None:
+                if kind == "data":
+                    raise EgressBlocked("DATA_APPROVAL_REQUIRED", node.host)
                 if redirect_hops and index > 0:
                     raise EgressBlocked("REDIRECT_OFF_ALLOWLIST", node.host)
                 raise EgressBlocked("HOST_NOT_ALLOWLISTED", node.host)
-            self._authorize(approval, node.canonical, "egress_fetch")
+            if kind == "data":
+                self._authorize_data(approval, node.canonical)
+            else:
+                self._authorize(approval, node.canonical, "egress_fetch")
         return released
 
     def _taint_mode(self):
@@ -573,6 +880,42 @@ class EgressGate:
         if mode not in ("unlisted", "always", "never"):
             return "always"
         return mode
+
+    def _host_mode(self, host):
+        if self._legacy and host not in self._modes:
+            return _allow_mode()
+        found = self._modes.get(host)
+        if found is None:
+            return _deny_mode()
+        return found
+
+    def _needs_data(self, node):
+        """Path, query, fragment, and on version 2 a non-default port.
+
+        http versus https is not data. A version 1 policy does not treat
+        the port as data.
+        """
+        if _data_needs_approval(node, self._host_mode(node.host)):
+            return True
+        if self._legacy:
+            return False
+        return _nondefault_port(node)
+
+    def _authorize_data(self, approval, canonical):
+        """Spend an approval whose summary hash is the full canonical URL.
+
+        A miss does not spend it. The summary text is
+        'Approve one egress.' plus a URL line.
+        """
+        if approval is None:
+            raise EgressBlocked("DATA_APPROVAL_REQUIRED")
+        try:
+            expected = egress_data_summary_hash(canonical)
+        except EgressBlocked:
+            raise
+        if getattr(approval, "summary_hash", None) != expected:
+            raise EgressBlocked("DATA_URL_NOT_IN_SUMMARY")
+        self._authorize(approval, canonical, "egress_fetch")
 
     def _authorize(self, approval, binding, scope_name):
         if approval is None:
@@ -686,18 +1029,21 @@ class EgressGate:
             return set(), "CHAIN_BROKEN"
         logged = None
         for entry in self.log.entries():
-            if entry.get("kind") == "egress_policy":
-                detail = entry.get("detail") or {}
-                hosts = detail.get("hosts")
-                if not isinstance(hosts, list) or not all(isinstance(h, str) for h in hosts):
-                    return set(), "POLICY_UNREADABLE"
-                logged = set(hosts)
+            if entry.get("kind") != "egress_policy":
+                continue
+            detail = entry.get("detail")
+            if type(detail) is not dict:
+                return set(), "POLICY_UNREADABLE"
+            logged = self._policy_from_log_entry(detail)
+            if logged is None:
+                return set(), "POLICY_UNREADABLE"
         if logged is None:
             return set(), "POLICY_UNREADABLE"
-        file_hosts = self._read_file()
-        if file_hosts is None:
+        file_policy = self._read_file()
+        if file_policy is None:
             return set(), "POLICY_UNREADABLE"
-        extra = file_hosts - logged
+        file_hosts = file_policy["hosts"]
+        extra = file_hosts - logged["hosts"]
         if extra:
             key = ",".join(sorted(extra))
             if key not in self._noted:
@@ -707,7 +1053,71 @@ class EgressGate:
                     "reason": "POLICY_TAMPER_IGNORED",
                     "hosts": sorted(extra),
                 })
-        return logged & file_hosts, "OK"
+        hosts = logged["hosts"] & file_hosts
+        self._logged_legacy = logged["legacy"]
+        self._logged_modes = {
+            host: _copy_mode(mode) for host, mode in logged["modes"].items()
+        }
+        version_tamper = file_policy["legacy"] and not logged["legacy"]
+        if version_tamper:
+            self._note_version_tamper()
+        # The check can be stricter than the log. The version and the modes
+        # written back come from the log, never from the file.
+        self._legacy = file_policy["legacy"] and logged["legacy"]
+        if self._legacy:
+            self._modes = {}
+        elif logged["legacy"]:
+            self._modes = {host: _deny_mode() for host in hosts}
+        elif file_policy["legacy"]:
+            self._modes = {
+                host: _copy_mode(logged["modes"].get(host, _deny_mode()))
+                for host in hosts
+            }
+        else:
+            self._modes = {
+                host: _stricter_host(
+                    file_policy["modes"].get(host, _deny_mode()),
+                    logged["modes"].get(host, _deny_mode()),
+                )
+                for host in hosts
+            }
+        if self._legacy:
+            self._note_legacy()
+        return hosts, "OK"
+
+    def _note_version_tamper(self):
+        """A version 1 file under a version 2 log does not downgrade the log."""
+        if "POLICY_VERSION_TAMPER" in self._noted:
+            return
+        self._noted.add("POLICY_VERSION_TAMPER")
+        self.log.append("blocked", {
+            "action": "egress_policy",
+            "reason": "POLICY_VERSION_TAMPER",
+            "version": 1,
+        })
+
+    def _note_legacy(self):
+        """Flag a version 1 file once. The file does not state a data mode."""
+        if "DATA_MODE_UNSPECIFIED" in self._noted:
+            return
+        self._noted.add("DATA_MODE_UNSPECIFIED")
+        try:
+            entries = self.log.entries()
+        except (OSError, UnicodeError, ValueError):
+            return
+        for entry in entries:
+            detail = entry.get("detail")
+            if (entry.get("kind") == "egress_data_mode"
+                    and type(detail) is dict
+                    and detail.get("reason") == "DATA_MODE_UNSPECIFIED"):
+                return
+        self.log.append("egress_data_mode", {
+            "fragment": "allow",
+            "path": "allow",
+            "query": "allow",
+            "reason": "DATA_MODE_UNSPECIFIED",
+            "version": 1,
+        })
 
     def _read_file(self):
         try:
@@ -715,33 +1125,90 @@ class EgressGate:
                 data = json.load(handle)
         except (OSError, ValueError):
             return None
-        if not isinstance(data, dict) or set(data) != {"version", "hosts"}:
+        if not isinstance(data, dict):
             return None
-        if data.get("version") != 1 or isinstance(data.get("version"), bool):
+        version = data.get("version")
+        if type(version) is not int:
             return None
         hosts = data.get("hosts")
         if not isinstance(hosts, list):
             return None
         try:
-            return set(_normalize_many(hosts))
+            names = set(_normalize_many(hosts))
         except EgressBlocked:
             return None
+        if version == 1:
+            if set(data) != {"version", "hosts"}:
+                return None
+            return {"hosts": names, "legacy": True, "modes": {}}
+        if version == 2:
+            if set(data) != {"version", "hosts", "data"}:
+                return None
+            try:
+                modes = _parse_data_map(data.get("data"), names)
+            except EgressBlocked:
+                return None
+            return {"hosts": names, "legacy": False, "modes": modes}
+        return None
+
+    def _policy_from_log_entry(self, detail):
+        hosts = detail.get("hosts")
+        if not isinstance(hosts, list) or not all(isinstance(h, str) for h in hosts):
+            return None
+        names = set(hosts)
+        if "data" not in detail:
+            return {"hosts": names, "legacy": True, "modes": {}}
+        try:
+            modes = _parse_data_map(detail.get("data"), names)
+        except EgressBlocked:
+            return None
+        return {"hosts": names, "legacy": False, "modes": modes}
 
     def _commit(self, names):
-        names = list(names)
-        self._write_replace(names)
-        self._append_policy(names)
+        """Write the logged version and logged modes. The file is not a source.
 
-    def _write_replace(self, names):
+        A new host gets deny. An existing host keeps the logged mode, so
+        tighten cannot turn deny into allow or change the version.
+        """
+        names = list(names)
+        legacy = self._logged_legacy
+        modes = {}
+        if not legacy:
+            for host in names:
+                previous = self._logged_modes.get(host)
+                if previous is None:
+                    modes[host] = _deny_mode()
+                else:
+                    modes[host] = _copy_mode(previous)
+        self._write_replace(names, legacy, modes)
+        self._append_policy(names, legacy, modes)
+        self._logged_legacy = legacy
+        self._logged_modes = {} if legacy else {
+            host: _copy_mode(modes[host]) for host in names
+        }
+        self._legacy = legacy
+        self._modes = {} if legacy else {
+            host: _copy_mode(modes[host]) for host in names
+        }
+
+    def _write_replace(self, names, legacy, modes):
         tmp = self.path + ".tmp"
         with open(tmp, "w") as handle:
-            handle.write(_file_text(names))
+            handle.write(_policy_text(names, legacy, modes))
         os.replace(tmp, self.path)
 
-    def _append_policy(self, names):
+    def _append_policy(self, names, legacy, modes):
+        if legacy:
+            self.log.append("egress_policy", {
+                "hosts": list(names),
+                "digest": _sha(json.dumps(list(names))),
+            })
+            return
+        body = _data_body(names, modes)
         self.log.append("egress_policy", {
+            "data": body["data"],
+            "digest": _sha(json.dumps(body, sort_keys=True)),
             "hosts": list(names),
-            "digest": _sha(json.dumps(list(names))),
         })
 
     def _block_log(self, action, reason, url, host):
@@ -751,8 +1218,29 @@ class EgressGate:
         self.log.append("blocked", detail)
 
 
+def _data_body(names, modes):
+    data = {}
+    for host in names:
+        mode = modes.get(host, _deny_mode())
+        data[host] = {
+            "fragment": mode["fragment"],
+            "path": mode["path"],
+            "paths": list(mode["paths"]),
+            "query": mode["query"],
+        }
+    return {"data": data, "hosts": list(names)}
+
+
+def _policy_text(names, legacy, modes):
+    if legacy:
+        return json.dumps({"hosts": list(names), "version": 1}, sort_keys=True) + "\n"
+    body = _data_body(names, modes)
+    body["version"] = 2
+    return json.dumps(body, sort_keys=True) + "\n"
+
+
 def _file_text(names):
-    return json.dumps({"hosts": list(names), "version": 1}, sort_keys=True) + "\n"
+    return _policy_text(names, True, {})
 
 
 def bind_egress_expiry(approval, issued_at, ttl=None):
