@@ -9,8 +9,10 @@ import os
 import sys
 
 sys.dont_write_bytecode = True
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, HERE)
 
 from harness import Approval, request_approval, review_for_approval
 from tool_pin import (
@@ -18,9 +20,10 @@ from tool_pin import (
     render_summary, summary_digest, tool_digest,
 )
 from taint import (
-    TaintError, derive, egress_taint_decision, interpret_read, is_tainted,
-    label, operator_input, sources_of, tag,
+    DESTINATION_KEY_LIST, TaintError, derive, egress_taint_decision,
+    interpret_read, is_tainted, label, operator_input, sources_of, tag,
 )
+import replay
 
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "read_taint_vectors.json")
@@ -275,9 +278,7 @@ def main():
     doc = {
         "id": "read-taint/1",
         "issued_clock_tolerance_seconds": ISSUED_CLOCK_TOLERANCE_SECONDS,
-        "destination_keys": [
-            "destination", "endpoint", "host", "href", "target", "to", "url",
-        ],
+        "destination_keys": list(DESTINATION_KEY_LIST),
         "default_policy": {"deny_destinations": False, "egress": "unlisted"},
         "summary_base": {
             "tool_name": "write_note",
@@ -293,12 +294,17 @@ def main():
         "policy": policy_cases,
         "authority": authority_cases,
         "clock": clock_cases,
+        "labels": replay.label_cases(),
     }
+    extra = replay.behavior_cases()
+    doc["sessions"] = [item for item in extra if item["id"].startswith("RT-Y")]
+    doc["destinations"] = [item for item in extra if not item["id"].startswith("RT-Y")]
     text = json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
     with open(OUT, "w", encoding="utf-8") as handle:
         handle.write(text)
     total = sum(len(doc[key]) for key in (
-        "propagation", "reads", "summaries", "policy", "authority", "clock"))
+        "propagation", "reads", "summaries", "policy", "authority", "clock",
+        "labels", "sessions", "destinations"))
     print("wrote %s" % OUT)
     print("vectors %d" % total)
 

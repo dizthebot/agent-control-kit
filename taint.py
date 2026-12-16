@@ -1,9 +1,16 @@
 """Read-side taint. Reference tracking, standard library only.
 
 Values that enter through a read or a tool result carry a source label.
-derive() keeps that label on a value built from them. A string the caller
-builds without derive() is not labeled. interpret_read() treats a missing
-taint field as tainted: a read cannot mark itself clean.
+String operations on TaintedStr keep that label. derive() keeps it on a
+value built from tainted parents. fmt() does the same for a format
+template. A bare f-string and str() cannot be intercepted, so they drop
+the label. A TaintSession, off unless the caller opens one, treats later
+destination arguments as tainted after any tainted read in that session.
+
+dumps() and loads() store a tainted value as a {"value", "taint"}
+envelope. json.dumps followed by json.loads does not. Anything read back
+from storage has to go through loads or interpret_read. interpret_read()
+treats a missing taint field as tainted: a read cannot mark itself clean.
 
 Tainted content does not grant an approval, add an egress host, change a
 tool pin, choose a TTL, or loosen taint policy. Those stay on the human
@@ -16,6 +23,9 @@ Egress defaults to denying a tainted destination whose host is not already
 allowlisted. The policy can deny every tainted egress destination, or not
 deny on taint. A deny does not spend the approval.
 """
+import contextvars
+import json
+
 from text_rules import TextRuleError, check_summary_text
 
 
@@ -28,7 +38,8 @@ TAINT_POLICY_INVALID = "TAINT_POLICY_INVALID"
 
 # Argument keys that name where a call sends something. A tainted value
 # under one of these keys, or a tainted binding, is a tainted destination.
-DESTINATION_KEYS = frozenset((
+# A schema property with x-destination true is a destination as well.
+DESTINATION_KEY_LIST = (
     "destination",
     "endpoint",
     "host",
@@ -36,7 +47,19 @@ DESTINATION_KEYS = frozenset((
     "target",
     "to",
     "url",
-))
+    "address",
+    "bcc",
+    "callback_url",
+    "cc",
+    "channel",
+    "email",
+    "recipient",
+    "webhook",
+)
+DESTINATION_KEYS = frozenset(DESTINATION_KEY_LIST)
+
+_current_session = contextvars.ContextVar("taint_session", default=None)
+_session_ids = 0
 
 
 class TaintError(Exception):
@@ -67,7 +90,6 @@ class TaintPolicy:
 
     def canonical(self):
         """The binding text for a human approval of this policy."""
-        import json
         return json.dumps(
             {"deny_destinations": self.deny_destinations, "egress": self.egress},
             sort_keys=True,
@@ -90,19 +112,231 @@ class Tainted:
 class TaintedStr(str):
     """A string plus the sources it came from. It compares as that string.
 
-    The label lives on the object. A new plain string that did not pass
-    through derive() does not carry it.
+    Operations implemented here return another TaintedStr, or a TaintedBytes
+    from encode. Sources are the union when the other operand is tainted.
+    str() and a bare f-string are not among those operations. A plain
+    str.join is not either. fmt, join, and a TaintSession cover those.
     """
 
     def __new__(cls, value, sources, kind="untrusted"):
         if not isinstance(value, str):
             raise TaintError(TAINT_POLICY_INVALID)
-        text = value if type(value) is str else "%s" % (value,)
+        text = value if type(value) is str else str.__new__(str, value)
         obj = str.__new__(cls, text)
         obj.sources = tuple(sources)
         obj.kind = kind if type(kind) is str else "untrusted"
         obj.tainted = True
         return obj
+
+    def __add__(self, other):
+        if not isinstance(other, str):
+            return NotImplemented
+        text = str.__add__(str.__new__(str, self), plain_str(other))
+        return _propagate(text, self, other)
+
+    def __radd__(self, other):
+        if not isinstance(other, str):
+            return NotImplemented
+        text = str.__add__(plain_str(other), str.__new__(str, self))
+        return _propagate(text, other, self)
+
+    def __mod__(self, other):
+        text = str.__mod__(str.__new__(str, self), _plain_interpolation(other))
+        return _propagate(text, self, other)
+
+    def __rmod__(self, other):
+        if not isinstance(other, str):
+            return NotImplemented
+        text = str.__mod__(plain_str(other), str.__new__(str, self))
+        return _propagate(text, other, self)
+
+    def __getitem__(self, item):
+        text = str.__getitem__(str.__new__(str, self), item)
+        return TaintedStr(text, self.sources, self.kind)
+
+    def __format__(self, format_spec):
+        if isinstance(format_spec, str) and type(format_spec) is not str:
+            format_spec = plain_str(format_spec)
+        elif type(format_spec) is not str:
+            format_spec = ""
+        text = str.__format__(str.__new__(str, self), format_spec)
+        return TaintedStr(text, self.sources, self.kind)
+
+    def format(self, *args, **kwargs):
+        return fmt(self, *args, **kwargs)
+
+    def join(self, iterable):
+        return join(self, iterable)
+
+    def strip(self, chars=None):
+        return self._trim(str.strip, chars)
+
+    def lstrip(self, chars=None):
+        return self._trim(str.lstrip, chars)
+
+    def rstrip(self, chars=None):
+        return self._trim(str.rstrip, chars)
+
+    def _trim(self, method, chars):
+        base = str.__new__(str, self)
+        if chars is None:
+            return TaintedStr(method(base), self.sources, self.kind)
+        chars_plain = plain_str(chars) if isinstance(chars, str) else chars
+        return _propagate(method(base, chars_plain), self, chars)
+
+    def lower(self):
+        return self._case(str.lower)
+
+    def upper(self):
+        return self._case(str.upper)
+
+    def casefold(self):
+        return self._case(str.casefold)
+
+    def _case(self, method):
+        return TaintedStr(method(str.__new__(str, self)), self.sources, self.kind)
+
+    def replace(self, old, new, count=-1):
+        old_plain = plain_str(old) if isinstance(old, str) else old
+        new_plain = plain_str(new) if isinstance(new, str) else new
+        text = str.replace(str.__new__(str, self), old_plain, new_plain, count)
+        return _propagate(text, self, old, new)
+
+    def split(self, sep=None, maxsplit=-1):
+        return self._split(str.split, sep, maxsplit)
+
+    def rsplit(self, sep=None, maxsplit=-1):
+        return self._split(str.rsplit, sep, maxsplit)
+
+    def _split(self, method, sep, maxsplit):
+        base = str.__new__(str, self)
+        if sep is None:
+            pieces = method(base, None, maxsplit)
+            return [TaintedStr(piece, self.sources, self.kind) for piece in pieces]
+        sep_plain = plain_str(sep) if isinstance(sep, str) else sep
+        pieces = method(base, sep_plain, maxsplit)
+        return _wrap_pieces(pieces, self, sep)
+
+    def partition(self, sep):
+        return self._partition(str.partition, sep)
+
+    def rpartition(self, sep):
+        return self._partition(str.rpartition, sep)
+
+    def _partition(self, method, sep):
+        sep_plain = plain_str(sep) if isinstance(sep, str) else sep
+        pieces = method(str.__new__(str, self), sep_plain)
+        return tuple(_wrap_pieces(pieces, self, sep))
+
+    def encode(self, encoding="utf-8", errors="strict"):
+        raw = str.encode(str.__new__(str, self), encoding, errors)
+        return TaintedBytes(raw, self.sources, self.kind)
+
+
+class TaintedBytes(bytes):
+    """Bytes carrying the same label as the string they were encoded from."""
+
+    def __new__(cls, value, sources, kind="untrusted"):
+        if not isinstance(value, (bytes, bytearray)):
+            raise TaintError(TAINT_POLICY_INVALID)
+        raw = value if type(value) is bytes else bytes(value)
+        obj = bytes.__new__(cls, raw)
+        obj.sources = tuple(sources)
+        obj.kind = kind if type(kind) is str else "untrusted"
+        obj.tainted = True
+        return obj
+
+    def decode(self, encoding="utf-8", errors="strict"):
+        text = bytes.decode(self, encoding, errors)
+        return TaintedStr(text, self.sources, self.kind)
+
+
+class OperatorStr(str):
+    """A string the operator marked. It is not a read.
+
+    The mark is this object. str() of it is a plain string and does not
+    carry the mark. A session that has seen a tainted read honors the mark
+    only when it was made for that session before the read.
+    """
+
+    operator_supplied = True
+    tainted = False
+
+    def __new__(cls, value, session_id):
+        if type(value) is not str:
+            if not isinstance(value, str):
+                raise TaintError(TAINT_POLICY_INVALID)
+            value = str.__new__(str, value)
+        obj = str.__new__(cls, value)
+        obj.session_id = session_id
+        obj.operator_supplied = True
+        obj.tainted = False
+        return obj
+
+
+def plain_str(value):
+    """A str with no label. Does not use reflected string operations."""
+    if type(value) is str:
+        return value
+    if isinstance(value, str):
+        return str.__new__(str, value)
+    raise TaintError(TAINT_POLICY_INVALID)
+
+
+def _plain_interpolation(value):
+    if type(value) is tuple:
+        return tuple(_plain_interpolation(item) for item in value)
+    if type(value) is dict:
+        return {key: _plain_interpolation(item) for key, item in value.items()}
+    if isinstance(value, str) and type(value) is not str:
+        return plain_str(value)
+    if isinstance(value, bytes) and type(value) is not bytes:
+        return bytes(value)
+    return value
+
+
+def _take_sources(part, groups, kinds):
+    if part is None:
+        return
+    if is_tainted(part):
+        groups.append(sources_of(part))
+        item_kind = getattr(part, "kind", None)
+        if type(item_kind) is str:
+            kinds.append(item_kind)
+        return
+    if type(part) is tuple or type(part) is list:
+        for item in part:
+            _take_sources(item, groups, kinds)
+        return
+    if type(part) is dict:
+        for item in part.values():
+            _take_sources(item, groups, kinds)
+
+
+def _propagate(text, *parts):
+    if type(text) is not str:
+        text = plain_str(text)
+    groups = []
+    kinds = []
+    for part in parts:
+        _take_sources(part, groups, kinds)
+    if not groups:
+        return text
+    sources = union_sources(*groups)
+    if not sources:
+        sources = ("unknown",)
+    if len(groups) == 1 and kinds:
+        kind = kinds[0]
+    else:
+        kind = "derived"
+    return TaintedStr(text, sources, kind)
+
+
+def _wrap_pieces(pieces, *parts):
+    probe = _propagate(".", *parts)
+    if not is_tainted(probe):
+        return [piece for piece in pieces]
+    return [TaintedStr(piece, probe.sources, probe.kind) for piece in pieces]
 
 
 def _safe_source(value):
@@ -129,7 +363,7 @@ def _is_tool(value):
 def is_tainted(value):
     if isinstance(value, Tainted):
         return True
-    if isinstance(value, str) and getattr(value, "tainted", False) is True:
+    if isinstance(value, (str, bytes)) and getattr(value, "tainted", False) is True:
         return True
     return False
 
@@ -167,7 +401,11 @@ def untaint(value, depth=0):
     if isinstance(value, str):
         if type(value) is str:
             return value
-        return "%s" % (value,)
+        return plain_str(value)
+    if isinstance(value, bytes):
+        if type(value) is bytes:
+            return value
+        return bytes(value)
     if type(value) is dict:
         return {untaint(key, depth + 1): untaint(item, depth + 1)
                 for key, item in value.items()}
@@ -186,7 +424,7 @@ def _collect(value, found, depth):
         found.extend(value.sources)
         _collect(value.value, found, depth + 1)
         return
-    if isinstance(value, str) and getattr(value, "tainted", False) is True:
+    if isinstance(value, (str, bytes)) and getattr(value, "tainted", False) is True:
         found.extend(getattr(value, "sources", ()) or ("unknown",))
         return
     if type(value) is dict:
@@ -276,22 +514,138 @@ def tag(value, source, kind="untrusted"):
     return label(value, existing, kind)
 
 
-def operator_input(value):
+def current_session():
+    """The TaintSession entered with `with`, or None when session taint is off."""
+    return _current_session.get()
+
+
+def honors_operator(value, session):
+    """True when value was marked operator input for this session.
+
+    With no sticky read, any operator mark counts. After a tainted read,
+    only a mark minted for this session counts. A mark from read content
+    is not one of those: operator_input refuses a tainted value, and it
+    refuses a new mark once the session has seen a tainted read.
+    """
+    if getattr(value, "operator_supplied", False) is not True:
+        return False
+    if session is None or getattr(session, "tainted", False) is not True:
+        return True
+    return getattr(value, "session_id", None) == getattr(session, "id", None)
+
+
+def _session_applies(value, session):
+    if session is None or getattr(session, "tainted", False) is not True:
+        return False
+    if honors_operator(value, session):
+        return False
+    return True
+
+
+def operator_input(value, session=None):
     """A value the operator supplied. Not a read.
 
     Tainted content cannot be passed through here to drop its label.
+    After a session has seen a tainted read, a new mark is refused too.
+    Read content cannot grant the mark, including content whose label was
+    dropped by str() or an f-string. A string result carries the mark on
+    the object. A later plain copy does not.
     """
     if is_tainted(value) or contains_taint(value):
         raise TaintError(TAINT_NOT_AUTHORITY)
+    active = session if session is not None else current_session()
+    if active is not None and getattr(active, "tainted", False) is True:
+        raise TaintError(TAINT_NOT_AUTHORITY)
+    if isinstance(value, str):
+        session_id = None if active is None else active.id
+        text = value if type(value) is str else plain_str(value)
+        return OperatorStr(text, session_id)
     return value
+
+
+def _next_session_id():
+    global _session_ids
+    _session_ids += 1
+    return _session_ids
+
+
+class TaintSession:
+    """Per-task session taint. Off unless the caller creates one.
+
+    tainted starts false. The first tainted read sets it and keeps the
+    sources. A destination argument that is not operator input for this
+    session is then treated as tainted. Denied when deny_destinations is
+    true, and shown on the summary line otherwise. A new operator mark
+    cannot be granted after that read.
+    """
+
+    def __init__(self):
+        self.id = _next_session_id()
+        self.tainted = False
+        self.sources = ()
+
+    def note_read(self, value):
+        """Record a read. A tainted value sticks for the rest of the session."""
+        if is_tainted(value) or contains_taint(value):
+            self.tainted = True
+            self.sources = union_sources(self.sources, sources_of(value))
+        return value
+
+    def handoff(self, value=None):
+        """Open the receiving agent's session.
+
+        A session that has seen a tainted read taints the receiver. A value
+        that is not operator input here is labeled with this session's
+        sources, including when string handling has already dropped the
+        label. Returns (session, value).
+        """
+        child = TaintSession()
+        if self.tainted:
+            child.tainted = True
+            child.sources = self.sources
+        if value is None:
+            return child, None
+        if self.tainted and not honors_operator(value, self):
+            base = self.sources or ("unknown",)
+            if is_tainted(value) or contains_taint(value):
+                value = label(value, tuple(sources_of(value)) + tuple(base), "handoff")
+            elif isinstance(value, str):
+                value = label(plain_str(value), base, "handoff")
+            else:
+                value = label(value, base, "handoff")
+        return child, value
+
+    def __enter__(self):
+        self._token = _current_session.set(self)
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        _current_session.reset(self._token)
+        return False
+
+
+def _note(session, value):
+    if session is None:
+        session = current_session()
+    if session is None:
+        return value
+    return session.note_read(value)
+
+
+def note_session(session, value):
+    """Record value on session, or on the active session when session is None."""
+    return _note(session, value)
 
 
 def derive(value, *parents):
     """Return value, tainted if value or any parent is tainted.
 
-    Sources are the sorted union. This is explicit. A new string that does
-    not pass through derive() is not labeled, including a paraphrase of
-    tainted text.
+    Sources are the sorted union. String operations on TaintedStr and fmt
+    do this too. A bare f-string, str(), and a plain json round trip do
+    not. A paraphrase written as a new string is not labeled unless it
+    passes through derive, fmt, or those string operations. A TaintSession
+    is what covers a destination built that way, and only when the caller
+    opened one.
     """
     labels = []
     tainted = is_tainted(value) or contains_taint(value)
@@ -308,20 +662,51 @@ def derive(value, *parents):
     return label(value, labels, "derived")
 
 
-def interpret_read(payload):
-    """A tool result or a serialized read.
+def fmt(template, *args, **kwargs):
+    """Format template like str.format and keep every label.
 
-    Expected shape: {"value": ..., "taint": {"source": "<source>"}}.
-    A missing taint field, a missing source, or a non-dict is tainted with
-    source 'unknown'. A field that says the read is clean is ignored.
+    Use this where an f-string would drop the label. The template and each
+    value contribute sources. A bare f-string does not call fmt.
     """
+    if isinstance(template, str):
+        template_text = plain_str(template) if type(template) is not str else template
+    else:
+        template_text = template
+    plain_args = tuple(_plain_interpolation(arg) for arg in args)
+    plain_kwargs = {key: _plain_interpolation(item) for key, item in kwargs.items()}
+    text = str.format(template_text, *plain_args, **plain_kwargs)
+    return _propagate(text, template, args, kwargs)
+
+
+def join(separator, iterable):
+    """Join pieces and keep a label from the separator or any element.
+
+    str.join on a plain separator does not call this. That result is a
+    plain string. A TaintSession covers a destination built from it.
+    """
+    items = list(iterable)
+    plain_items = []
+    for item in items:
+        if isinstance(item, str):
+            plain_items.append(plain_str(item) if type(item) is not str else item)
+        else:
+            plain_items.append(item)
+    if isinstance(separator, str):
+        sep = plain_str(separator) if type(separator) is not str else separator
+    else:
+        sep = separator
+    text = sep.join(plain_items)
+    return _propagate(text, separator, *items)
+
+
+def _interpret_read(payload):
     if type(payload) is not dict or "taint" not in payload:
         if type(payload) is dict and "value" in payload:
             value = payload.get("value")
         else:
             value = payload
-        return tag(value, "unknown", "untrusted")
-    value = payload.get("value", payload)
+        return tag(_restore(value, 0), "unknown", "untrusted")
+    value = _restore(payload.get("value", payload), 0)
     taint = payload.get("taint")
     if type(taint) is not dict:
         return tag(value, "unknown", "untrusted")
@@ -345,7 +730,177 @@ def interpret_read(payload):
     return label(value, existing + found, kind)
 
 
-def _walk_destinations(value, inherited, found, depth):
+def interpret_read(payload, session=None):
+    """A tool result or a serialized read.
+
+    Expected shape: {"value": ..., "taint": {"source": "<source>"}} or
+    {"value": ..., "taint": {"sources": [...], "kind": "..."}}.
+    A missing taint field, a missing source, or a non-dict is tainted with
+    source 'unknown'. A field that says the read is clean is ignored.
+    Nested {"value", "taint"} envelopes inside the value are restored.
+    When session is set, or a TaintSession is active, a tainted result
+    sticks on that session.
+    """
+    return _note(session, _interpret_read(payload))
+
+
+def _taint_meta(value):
+    kind = getattr(value, "kind", "untrusted")
+    if type(kind) is not str or kind == "":
+        kind = "untrusted"
+    return {"kind": kind, "sources": list(sources_of(value))}
+
+
+def _envelop(value, depth):
+    if depth > DEPTH_LIMIT:
+        raise TaintError(TAINT_POLICY_INVALID)
+    if isinstance(value, TaintedBytes):
+        try:
+            text = bytes.decode(value, "utf-8")
+        except UnicodeDecodeError:
+            raise TaintError(TAINT_POLICY_INVALID)
+        return {"taint": _taint_meta(value), "value": text}
+    if isinstance(value, Tainted):
+        return {"taint": _taint_meta(value), "value": _envelop(value.value, depth + 1)}
+    if is_tainted(value) and isinstance(value, str):
+        return {"taint": _taint_meta(value), "value": plain_str(value)}
+    if type(value) is dict:
+        out = {}
+        for key, item in value.items():
+            if isinstance(key, str):
+                key = plain_str(key) if type(key) is not str else key
+            elif type(key) is not str:
+                raise TaintError(TAINT_POLICY_INVALID)
+            out[key] = _envelop(item, depth + 1)
+        return out
+    if type(value) is list or type(value) is tuple:
+        return [_envelop(item, depth + 1) for item in value]
+    if isinstance(value, str):
+        return plain_str(value) if type(value) is not str else value
+    if type(value) is bool or type(value) is int or value is None:
+        return value
+    raise TaintError(TAINT_POLICY_INVALID)
+
+
+def dumps(value):
+    """JSON text that keeps labels as {"value", "taint"} envelopes.
+
+    Object keys are sorted. A plain json.dumps of the same value drops
+    every label. loads restores what this function wrote.
+    """
+    try:
+        return json.dumps(
+            _envelop(value, 0),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+    except TaintError:
+        raise
+    except (TypeError, ValueError, UnicodeError):
+        raise TaintError(TAINT_POLICY_INVALID)
+
+
+def _is_envelope(value):
+    if type(value) is not dict or set(value.keys()) != {"value", "taint"}:
+        return False
+    return type(value.get("taint")) is dict
+
+
+def _meta_sources(meta):
+    found = []
+    source = meta.get("source")
+    if type(source) is str:
+        found.append(source)
+    many = meta.get("sources")
+    if type(many) is list:
+        for item in many:
+            if type(item) is str:
+                found.append(item)
+    kind = meta.get("kind")
+    if type(kind) is not str or kind == "":
+        kind = "untrusted"
+    return found, kind
+
+
+def _restore(value, depth):
+    if depth > DEPTH_LIMIT:
+        raise TaintError(TAINT_POLICY_INVALID)
+    if _is_envelope(value):
+        inner = _restore(value["value"], depth + 1)
+        found, kind = _meta_sources(value["taint"])
+        existing = []
+        if is_tainted(inner) or contains_taint(inner):
+            existing.extend(sources_of(inner))
+        if not found and not existing:
+            return tag(inner, "unknown", kind)
+        return label(inner, existing + found, kind)
+    if type(value) is dict:
+        return {key: _restore(item, depth + 1) for key, item in value.items()}
+    if type(value) is list:
+        return [_restore(item, depth + 1) for item in value]
+    return value
+
+
+def loads(text, session=None):
+    """Restore labels from dumps. A tainted result sticks on session.
+
+    text from json.dumps does not use this shape, so a plain round trip
+    comes back unlabeled. Pass that result through interpret_read, or
+    open a TaintSession, before treating it as a destination.
+    """
+    if isinstance(text, str):
+        if type(text) is not str:
+            text = plain_str(text)
+    else:
+        raise TaintError(TAINT_POLICY_INVALID)
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        raise TaintError(TAINT_POLICY_INVALID)
+    return _note(session, _restore(data, 0))
+
+
+def tool_input_schema(tool):
+    """The tool's input_schema dict, or None when it has none."""
+    if type(tool) is dict:
+        schema = tool.get("input_schema")
+    else:
+        schema = getattr(tool, "input_schema", None)
+    if type(schema) is not dict:
+        return None
+    return schema
+
+
+def schema_destination_keys(schema):
+    """Property names whose schema says x-destination true.
+
+    Empty when schema is missing or no property carries the flag. The flag
+    is already inside input_schema, so the tool pin hashes it with the
+    rest of the schema. A schema with no flag is unchanged.
+    """
+    if type(schema) is not dict:
+        return frozenset()
+    props = schema.get("properties")
+    if type(props) is not dict:
+        return frozenset()
+    found = []
+    for name, spec in props.items():
+        if type(name) is not str or type(spec) is not dict:
+            continue
+        if spec.get("x-destination") is True:
+            found.append(name)
+    return frozenset(found)
+
+
+def _destination_keyset(schema):
+    keys = set(DESTINATION_KEYS)
+    keys.update(schema_destination_keys(schema))
+    return keys
+
+
+def _walk_destinations(value, inherited, found, depth, dest_keys, session):
     if depth > DEPTH_LIMIT:
         found.append("unknown")
         return
@@ -354,40 +909,94 @@ def _walk_destinations(value, inherited, found, depth):
         labels.extend(sources_of(value))
     inner = value.value if isinstance(value, Tainted) else value
     if isinstance(inner, str) and type(inner) is not str:
-        inner = "%s" % (inner,)
+        inner = plain_str(inner)
     if type(inner) is dict:
         for key, item in inner.items():
-            key_plain = "%s" % (key,) if isinstance(key, str) else None
+            key_plain = plain_str(key) if isinstance(key, str) else None
             child = list(labels)
             if is_tainted(key):
                 child.extend(sources_of(key))
-            if type(key_plain) is str and key_plain in DESTINATION_KEYS:
+            if type(key_plain) is str and key_plain in dest_keys:
                 field = list(child)
                 field.extend(sources_of(item))
+                if _session_applies(item, session):
+                    field.extend(getattr(session, "sources", ()) or ("unknown",))
                 found.extend(field)
-            _walk_destinations(item, child, found, depth + 1)
+            _walk_destinations(item, child, found, depth + 1, dest_keys, session)
         return
     if type(inner) is list or type(inner) is tuple:
         for item in inner:
-            _walk_destinations(item, labels, found, depth + 1)
+            _walk_destinations(item, labels, found, depth + 1, dest_keys, session)
 
 
-def destination_sources(value):
-    """Sources on destination fields, including fields under a tainted parent."""
+def destination_sources(value, schema=None, session=None):
+    """Sources on destination fields, including fields under a tainted parent.
+
+    schema properties with x-destination true count with DESTINATION_KEYS.
+    When session has seen a tainted read, a destination that is not
+    operator input for that session contributes the session sources too.
+    """
     found = []
-    _walk_destinations(value, (), found, 0)
+    _walk_destinations(value, (), found, 0, _destination_keyset(schema), session)
     safe = []
     for item in found:
         safe.append(item if _safe_source(item) else "unknown")
     return tuple(sorted(set(safe)))
 
 
-def summary_sources(binding, arguments, binding_sources=()):
+def _walk_unknown(value, dest_keys, found, depth, inherited):
+    if depth > DEPTH_LIMIT:
+        found.append("unknown")
+        return
+    labels = list(inherited)
+    if is_tainted(value):
+        labels.extend(sources_of(value))
+    inner = value.value if isinstance(value, Tainted) else value
+    if isinstance(inner, str) and type(inner) is not str:
+        inner = plain_str(inner)
+    if type(inner) is dict:
+        for key, item in inner.items():
+            key_plain = plain_str(key) if isinstance(key, str) else None
+            child = list(labels)
+            if is_tainted(key):
+                child.extend(sources_of(key))
+            known = type(key_plain) is str and key_plain in dest_keys
+            item_tainted = is_tainted(item) or contains_taint(item)
+            if not known and (child or item_tainted):
+                found.extend(child)
+                if item_tainted:
+                    found.extend(sources_of(item))
+            _walk_unknown(item, dest_keys, found, depth + 1, child)
+        return
+    if type(inner) is list or type(inner) is tuple:
+        for item in inner:
+            _walk_unknown(item, dest_keys, found, depth + 1, labels)
+
+
+def unknown_tainted_sources(value, schema=None):
+    """Sources on tainted values whose argument role is unknown.
+
+    A known destination is a DESTINATION_KEYS name or x-destination true.
+    Anything else that is tainted has no known role. deny_destinations
+    treats that as a destination. The summary line does not, so a field
+    the schema leaves unmarked still hashes like a plain argument.
+    """
+    found = []
+    _walk_unknown(value, _destination_keyset(schema), found, 0, ())
+    safe = []
+    for item in found:
+        safe.append(item if _safe_source(item) else "unknown")
+    return tuple(sorted(set(safe)))
+
+
+def summary_sources(binding, arguments, binding_sources=(), session=None, schema=None):
     """Sources that the summary line must show for this call."""
     parts = []
     parts.extend(sources_of(binding))
+    if _session_applies(binding, session):
+        parts.extend(getattr(session, "sources", ()) or ("unknown",))
     parts.extend(normalize_sources(binding_sources))
-    parts.extend(destination_sources(arguments))
+    parts.extend(destination_sources(arguments, schema=schema, session=session))
     return tuple(sorted(set(parts)))
 
 
@@ -407,7 +1016,12 @@ def summary_line(sources):
 
 
 def merge_binding(binding, binding_sources=()):
-    """Plain binding plus the sources on it. The binding string stays plain."""
+    """Binding text plus the sources on it.
+
+    A tainted binding is stored as plain text and the sources move to the
+    side list. An operator mark is left on the object so a later session
+    can still tell that binding from a read.
+    """
     extra = normalize_sources(binding_sources)
     if is_tainted(binding) or contains_taint(binding):
         extra = union_sources(extra, sources_of(binding))

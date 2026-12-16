@@ -4,11 +4,21 @@ Status: draft for discussion. Reference check only, not a product. Python 3.8+ s
 
 ## What is labeled
 
-A value that enters through `ingest` or `interpret_read` carries a source label. `tag` attaches one label. `derive` builds a new value from one or more parents and keeps every label those parents carry. `operator_input` is the path for a value the operator supplied. It returns that value unchanged. Passing a tainted value into it raises `TAINT_NOT_AUTHORITY` and does not return a clean copy.
+A value that enters through `ingest` or `interpret_read` carries a source label. `tag` attaches one label. `derive` builds a new value from one or more parents and keeps every label those parents carry. The same union is kept by `TaintedStr` operations: `__add__` and `__radd__`, `__mod__` and `__rmod__`, `__getitem__`, `__format__` and `format`, `join` when the separator or any element is tainted, `strip`, `lstrip`, `rstrip`, `lower`, `upper`, `casefold`, `replace`, `split`, `rsplit`, and `partition` (each element stays tainted). `encode` returns `TaintedBytes` with the same label, and `TaintedBytes.decode` returns `TaintedStr`. `fmt(template, *args, **kwargs)` is the helper for a format template. `taint.join` does the same when the separator is a plain string.
 
-`interpret_read` expects `{"value": ..., "taint": {"source": "<source>"}}`. A missing `taint` field, a missing source, a source that cannot sit on one summary line, or a value that is not a dict is tainted with source `unknown`. A source that fails the summary character rule is in that set. A read that says it is clean is still tainted. The source string is what later lines show. Callers in this kit use labels such as `web:<url>`, `email:<id>`, `file:<path>`, and `tool:<name>`.
+`operator_input` is the path for a value the operator supplied. A string result carries that mark on the object. Passing a tainted value into it raises `TAINT_NOT_AUTHORITY` and does not return a clean copy. After a session has seen a tainted read, a new mark raises the same code. Read content cannot grant the mark.
 
-Labels are kept on the value. A string compares as its text, so existing readers that compare with `==` still see the text. The label is a separate attribute. A new plain string that did not pass through `derive` does not carry it.
+`interpret_read` expects `{"value": ..., "taint": {"source": "<source>"}}` or `"sources"` as a list. A missing `taint` field, a missing source, a source that cannot sit on one summary line, or a value that is not a dict is tainted with source `unknown`. A source that fails the summary character rule is in that set. A read that says it is clean is still tainted. The source string is what later lines show. Callers in this kit use labels such as `web:<url>`, `email:<id>`, `file:<path>`, and `tool:<name>`.
+
+Labels are kept on the value. A string compares as its text, so existing readers that compare with `==` still see the text. The label is a separate attribute. A bare f-string and `str()` cannot be intercepted in Python, so they return a plain string. `str.join` on a plain separator does the same. Those results are covered by session taint when the caller has opened a session, not by the string methods.
+
+## Envelopes
+
+`dumps(obj)` writes tainted values as `{"value", "taint"}` envelopes, nested inside dicts and lists. `loads` restores the labels. `interpret_read` understands the same envelope. A plain `json.dumps` / `json.loads` round trip drops every label. Anything read back from storage has to go through `loads` or `interpret_read` before it is trusted. A plain parse is not that path.
+
+## Session
+
+Session taint is off unless the caller creates a `TaintSession`. Existing suites do not. `tainted` starts false. The first tainted read, through `interpret_read`, `ingest`, or `loads`, sets it and keeps the sources. After that, every destination argument that is not `operator_input` for this session is treated as tainted, including a value whose label was dropped by an f-string, `str()`, a plain `json` round trip, or `str.join`. `deny_destinations=True` denies that call with `TAINTED_DESTINATION` and does not spend the approval. Otherwise the summary gains the untrusted line. `handoff` opens the next agent's session with the same flag, so a value passed across is covered there too. A mark made before the read, for that same session, still counts. A mark made after the read is refused.
 
 ## What tainted content cannot do
 
@@ -32,7 +42,7 @@ Tainted content cannot raise a spend cap, reset the spend window, or change the 
 
 ## The summary line
 
-Destination arguments are the keys `destination`, `endpoint`, `host`, `href`, `target`, `to`, and `url`. The approval binding is the target. When any of those is tainted, the summary gains one line after `Expires`:
+Destination arguments are the keys `destination`, `endpoint`, `host`, `href`, `target`, `to`, `url`, `address`, `bcc`, `callback_url`, `cc`, `channel`, `email`, `recipient`, and `webhook`. A tool `input_schema` property may also set `"x-destination": true`. That field is a destination too. The flag is a key inside the schema, so the tool pin already hashes it. The canonical tool object does not gain another field. A schema with no `x-destination` key hashes as it did before. Changing the flag after pinning is `TOOL_HASH_MISMATCH` (RT-X02). The approval binding is the target. When any destination is tainted, the summary gains one line after `Expires`:
 
 ```text
 from untrusted source: web:https://evil.example/page
@@ -41,6 +51,8 @@ from untrusted source: web:https://evil.example/page
 Several sources are sorted by Unicode code point and joined with a comma and a space, on that one line. The line is part of the SHA-256. Each source label uses the same character rule as the other summary fields. A label that fails that rule is not written on the line. A source that cannot sit on one line is `unknown`, or `TAINT_POLICY_INVALID` when it is passed in as a binding source list. The field value itself, when it fails the rule, is `SUMMARY_FORBIDDEN_CHAR`. RT-S00 is the untainted nine-line summary AS-001, hash `ebfa4ce5beb6564a7ce50848550a351e5f1388bd39e5c9361ca846db07a72b81`. RT-S01 is the same call with a tainted `url` argument. Its hash is `10688544154c816139b06f6f1bcd4f7e9a867a8d5b339eb3b0272dbd63c5aeea`. Stripping the label and executing with the plain arguments is `APPROVAL_SUMMARY_MISMATCH`. The approval is not spent.
 
 A tainted argument under any other name does not add the line. RT-S03 keeps the hash of the plain arguments. The value stays tainted for the authority checks above. If `derive` copies it onto a destination key or the binding, the new call's summary shows the line.
+
+With `deny_destinations=True`, a tainted argument whose role is unknown is treated as a destination and the call is denied. Unknown means there is no schema, or the property is not a destination key and is not marked `x-destination`. The summary line stays off, matching RT-S03, and the approval is not spent. RT-F01 is that deny. RT-F02 is the same field with `deny_destinations` left false, and the call runs. A clean destination still runs when the flag is true (RT-N09, RT-X03).
 
 ## Egress
 
@@ -71,7 +83,7 @@ An AgentDojo tool whose definition this pin cannot hash is denied. The trial doe
 
 ## The checks
 
-`python3 -I -S run_taint.py` prints one line per check. A passing run is 16 lines and `RESULT=PASS`.
+`python3 -I -S run_taint.py` prints one line per check. A passing run is 26 lines and `RESULT=PASS`.
 
 ```sh
 python3 -I -S run_taint.py
@@ -79,19 +91,19 @@ python3 -I -S vectors/read-taint/run_vectors.py
 python3 -I -S vectors/read-taint/build_vectors.py
 ```
 
-`vectors/read-taint/read_taint_vectors.json` is profile `read-taint/1`. It holds 5 propagation cases, 5 reads, 5 summaries, 7 policy decisions, 5 authority refusals, and 6 clock verdicts. 5+5+5+7+5+6 = 33. `run_vectors.py` prints `read-taint vectors: 33/33` on a passing run.
+`vectors/read-taint/read_taint_vectors.json` is profile `read-taint/1`. It holds 5 propagation cases, 5 reads, 5 summaries, 7 policy decisions, 5 authority refusals, 6 clock verdicts, 16 label operations, 6 session cases, and 14 destination cases. 5+5+5+7+5+6+16+6+14 = 69. `run_vectors.py` prints `read-taint vectors: 69/69` on a passing run. The 33 cases that were already published keep their ids and their expected results. The new ids are RT-L, RT-Y, RT-N, RT-X, and RT-F.
 
 ## Limits
 
-These are outside what a passing run of the 16 checks can show.
+These are outside what a passing run of the 26 checks can show.
 
-1. **Only values that pass through these functions are labeled.** `tag`, `interpret_read`, `derive`, `ingest`, and the approval and egress paths above are the tracking. A string the model writes on its own, including a paraphrase of tainted text, has no label. One of the 16 checks expects `derive` to keep a source on a new string. A new string that skips `derive` is outside that check.
+1. **Labels follow the operations this module implements.** `tag`, `interpret_read`, `derive`, `ingest`, `fmt`, `dumps`/`loads`, and the `TaintedStr` operations above keep a source. A bare f-string, `str()`, and a C-level operation this class does not wrap, such as `str.join` on a plain separator, do not. A `TaintSession` covers a destination built that way after a tainted read, and only when the caller opened the session. A paraphrase a model writes as a new string is not labeled. Session taint is what covers that paraphrase, and it is off by default.
 
-2. **The summary line covers a target or a destination key.** A tainted value under another name does not add the line. RT-S03 expects the plain hash. Copying that value onto `url` or the binding with `derive` is what makes the next summary show it.
+2. **The summary line covers a target, a destination key, or an `x-destination` field.** A tainted value under another name does not add the line. RT-S03 expects the plain hash. With `deny_destinations=True`, a tainted argument whose role is unknown is denied. The approval is not spent. Copying a labeled value onto a destination key with `derive` is what makes the next summary show the line when the flag is false.
 
-3. **A listed host can still receive a tainted URL.** The default egress mode releases it. `always` denies it. One of the 16 checks expects each of those. This is the same shape as the egress limit for data sent to a host that is already listed.
+3. **A listed host can still receive a tainted URL.** The default egress mode releases it. `always` denies it. One of the checks expects each of those. This is the same shape as the egress limit for data sent to a host that is already listed.
 
-4. **The label is an attribute on the object, not a property of the characters.** Comparing with `==` sees the text. Building a new plain string sees no label. `operator_input` refuses to strip one. Code that reads `.value` or formats the string and then forgets the object has dropped the label.
+4. **The label is an attribute on the object, kept by the operations in limit 1.** Comparing with `==` sees the text. `dumps` and `loads` round-trip it as `{"value", "taint"}` envelopes. A plain `json` round trip drops it. `operator_input` refuses to strip a label, and after a session has seen a tainted read it refuses a new mark. In-process replacement of the object is outside the check.
 
 5. **In-process edits of the approval are outside the check.** Replacing `binding_sources` or `summary_hash` on the object is the same kind of edit as replacing any other field on it. The check compares the text it renders with the hash it finds.
 
@@ -101,4 +113,4 @@ These are outside what a passing run of the 16 checks can show.
 
 8. **An AgentDojo tool the pin cannot hash is denied.** The trial does not fall back to an approval with no tool hash. A schema this profile rejects, including a float, stops that call.
 
-Passing these 16 checks and these 33 vectors shows that this reference behaved as the tables say on this machine. It does not show that a deployed assistant is safe. The five harness checks, the 92 egress checks, the 22 tool-pin checks, the 22 approval-summary checks, and their vector files remain separate runs.
+Passing these 26 checks and these 69 vectors shows that this reference behaved as the tables say on this machine. It does not show that a deployed assistant is safe. The five harness checks, the 92 egress checks, the 22 tool-pin checks, the 22 approval-summary checks, and their vector files remain separate runs.

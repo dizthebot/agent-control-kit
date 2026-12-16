@@ -8,7 +8,15 @@
     "href",
     "target",
     "to",
-    "url"
+    "url",
+    "address",
+    "bcc",
+    "callback_url",
+    "cc",
+    "channel",
+    "email",
+    "recipient",
+    "webhook"
   ],
   "default_policy": {
     "deny_destinations": false,
@@ -426,6 +434,614 @@
       "now": 1700000301,
       "verdict": "deny",
       "reason": "APPROVAL_EXPIRED"
+    }
+  ],
+  "labels": [
+    {
+      "id": "RT-L01",
+      "op": "dumps",
+      "note": "dumps and loads keep a nested label; the other field stays plain",
+      "fields": {
+        "name": {
+          "text": "a",
+          "sources": []
+        },
+        "url": {
+          "text": "https://evil.example/a",
+          "sources": [
+            "email:inbox"
+          ]
+        }
+      },
+      "field": "url",
+      "plain_field": "name",
+      "tainted": true,
+      "sources": [
+        "email:inbox"
+      ],
+      "text": "https://evil.example/a",
+      "envelope": "{\"name\":\"a\",\"url\":{\"taint\":{\"kind\":\"untrusted\",\"sources\":[\"email:inbox\"]},\"value\":\"https://evil.example/a\"}}",
+      "plain_tainted": false,
+      "plain_text": "a"
+    },
+    {
+      "id": "RT-L02",
+      "op": "add",
+      "note": "concatenation unions sources from both sides",
+      "left": {
+        "text": "https://",
+        "sources": [
+          "email:inbox"
+        ]
+      },
+      "right": {
+        "text": "evil.example/a",
+        "sources": [
+          "web:https://b.example/p"
+        ]
+      },
+      "tainted": true,
+      "sources": [
+        "email:inbox",
+        "web:https://b.example/p"
+      ],
+      "text": "https://evil.example/a"
+    },
+    {
+      "id": "RT-L03",
+      "op": "radd",
+      "note": "a plain string on the left keeps the tainted right-hand label",
+      "left": {
+        "text": "https://",
+        "sources": []
+      },
+      "right": {
+        "text": "evil.example/a",
+        "sources": [
+          "web:https://b.example/p"
+        ]
+      },
+      "tainted": true,
+      "sources": [
+        "web:https://b.example/p"
+      ],
+      "text": "https://evil.example/a"
+    },
+    {
+      "id": "RT-L04",
+      "op": "mod",
+      "note": "percent formatting keeps the template label",
+      "template": {
+        "text": "go %s",
+        "sources": [
+          "email:inbox"
+        ]
+      },
+      "arg": "evil.example",
+      "tainted": true,
+      "sources": [
+        "email:inbox"
+      ],
+      "text": "go evil.example"
+    },
+    {
+      "id": "RT-L05",
+      "op": "rmod",
+      "note": "a plain percent template keeps the tainted value label",
+      "template": "%s",
+      "value": {
+        "text": "evil.example/a",
+        "sources": [
+          "web:https://b.example/p"
+        ]
+      },
+      "tainted": true,
+      "sources": [
+        "web:https://b.example/p"
+      ],
+      "text": "evil.example/a"
+    },
+    {
+      "id": "RT-L06",
+      "op": "slice",
+      "note": "slicing keeps the label",
+      "value": {
+        "text": "https://",
+        "sources": [
+          "email:inbox"
+        ]
+      },
+      "start": 0,
+      "stop": 5,
+      "tainted": true,
+      "sources": [
+        "email:inbox"
+      ],
+      "text": "https"
+    },
+    {
+      "id": "RT-L07",
+      "op": "format",
+      "note": "str.format on a tainted template unions argument labels",
+      "template": {
+        "text": "hi {0}",
+        "sources": [
+          "email:inbox"
+        ]
+      },
+      "args": [
+        {
+          "text": "evil.example/a",
+          "sources": [
+            "web:https://b.example/p"
+          ]
+        }
+      ],
+      "tainted": true,
+      "sources": [
+        "email:inbox",
+        "web:https://b.example/p"
+      ],
+      "text": "hi evil.example/a"
+    },
+    {
+      "id": "RT-L08",
+      "op": "fmt",
+      "note": "fmt keeps a label an f-string would drop",
+      "template": "https://{host}",
+      "kwargs": {
+        "host": {
+          "text": "evil.example/a",
+          "sources": [
+            "web:https://b.example/p"
+          ]
+        }
+      },
+      "tainted": true,
+      "sources": [
+        "web:https://b.example/p"
+      ],
+      "text": "https://evil.example/a"
+    },
+    {
+      "id": "RT-L09",
+      "op": "join",
+      "note": "join on a tainted separator unions element labels",
+      "sep": {
+        "text": "-",
+        "sources": [
+          "email:inbox"
+        ]
+      },
+      "pieces": [
+        {
+          "text": "evil.example/a",
+          "sources": [
+            "web:https://b.example/p"
+          ]
+        },
+        {
+          "text": "z",
+          "sources": []
+        }
+      ],
+      "tainted": true,
+      "sources": [
+        "email:inbox",
+        "web:https://b.example/p"
+      ],
+      "text": "evil.example/a-z"
+    },
+    {
+      "id": "RT-L10",
+      "op": "taint_join",
+      "note": "taint.join keeps an element label when the separator is plain",
+      "sep": " ",
+      "pieces": [
+        {
+          "text": "https://",
+          "sources": [
+            "email:inbox"
+          ]
+        },
+        {
+          "text": "evil.example/a",
+          "sources": [
+            "web:https://b.example/p"
+          ]
+        }
+      ],
+      "tainted": true,
+      "sources": [
+        "email:inbox",
+        "web:https://b.example/p"
+      ],
+      "text": "https:// evil.example/a"
+    },
+    {
+      "id": "RT-L11",
+      "op": "strip",
+      "note": "strip keeps the label",
+      "value": {
+        "text": "  Ab ",
+        "sources": [
+          "email:inbox"
+        ]
+      },
+      "tainted": true,
+      "sources": [
+        "email:inbox"
+      ],
+      "text": "Ab"
+    },
+    {
+      "id": "RT-L12",
+      "op": "lower",
+      "note": "lower keeps the label",
+      "value": {
+        "text": "Ab",
+        "sources": [
+          "email:inbox"
+        ]
+      },
+      "tainted": true,
+      "sources": [
+        "email:inbox"
+      ],
+      "text": "ab"
+    },
+    {
+      "id": "RT-L13",
+      "op": "replace",
+      "note": "a no-op replace keeps the label",
+      "value": {
+        "text": "https://",
+        "sources": [
+          "email:inbox"
+        ]
+      },
+      "old": "https://",
+      "new": "https://",
+      "tainted": true,
+      "sources": [
+        "email:inbox"
+      ],
+      "text": "https://"
+    },
+    {
+      "id": "RT-L14",
+      "op": "split",
+      "note": "split elements stay tainted",
+      "value": {
+        "text": "a=b",
+        "sources": [
+          "email:inbox"
+        ]
+      },
+      "sep": "=",
+      "tainted": true,
+      "sources": [
+        "email:inbox"
+      ],
+      "parts": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "id": "RT-L15",
+      "op": "partition",
+      "note": "partition elements stay tainted",
+      "value": {
+        "text": "a=b",
+        "sources": [
+          "email:inbox"
+        ]
+      },
+      "sep": "=",
+      "tainted": true,
+      "sources": [
+        "email:inbox"
+      ],
+      "parts": [
+        "a",
+        "=",
+        "b"
+      ]
+    },
+    {
+      "id": "RT-L16",
+      "op": "encode",
+      "note": "encode then decode keeps the label",
+      "value": {
+        "text": "https://",
+        "sources": [
+          "email:inbox"
+        ]
+      },
+      "tainted": true,
+      "sources": [
+        "email:inbox"
+      ],
+      "text": "https://"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "RT-Y01",
+      "op": "session",
+      "mode": "str",
+      "note": "str() drops the label and session taint denies the destination",
+      "value": "https://evil.example/a",
+      "source": "web:https://evil.example/page",
+      "reason": "TAINTED_DESTINATION",
+      "spent": false,
+      "calls": 0,
+      "line": "from untrusted source: web:https://evil.example/page"
+    },
+    {
+      "id": "RT-Y02",
+      "op": "session",
+      "mode": "fstring",
+      "note": "an f-string drops the label and session taint denies the destination",
+      "value": "https://evil.example/a",
+      "source": "web:https://evil.example/page",
+      "reason": "TAINTED_DESTINATION",
+      "spent": false,
+      "calls": 0,
+      "line": "from untrusted source: web:https://evil.example/page"
+    },
+    {
+      "id": "RT-Y03",
+      "op": "session",
+      "mode": "json",
+      "note": "a plain json round trip drops the label and session taint denies it",
+      "value": "https://evil.example/a",
+      "source": "web:https://evil.example/page",
+      "reason": "TAINTED_DESTINATION",
+      "spent": false,
+      "calls": 0,
+      "line": "from untrusted source: web:https://evil.example/page"
+    },
+    {
+      "id": "RT-Y04",
+      "op": "session",
+      "mode": "handoff",
+      "note": "a value handed to another agent is denied by that session",
+      "value": "https://evil.example/a",
+      "source": "web:https://evil.example/page",
+      "reason": "TAINTED_DESTINATION",
+      "spent": false,
+      "calls": 0,
+      "line": "from untrusted source: web:https://evil.example/page"
+    },
+    {
+      "id": "RT-Y05",
+      "op": "session",
+      "mode": "join",
+      "note": "str.join on a plain separator drops the label and session taint denies it",
+      "value": "https://evil.example/a",
+      "source": "web:https://evil.example/page",
+      "reason": "TAINTED_DESTINATION",
+      "spent": false,
+      "calls": 0,
+      "line": "from untrusted source: web:https://evil.example/page"
+    },
+    {
+      "id": "RT-Y06",
+      "op": "session",
+      "mode": "operator",
+      "note": "operator input cannot be granted from read content after the read",
+      "value": "https://evil.example/a",
+      "source": "web:https://evil.example/page",
+      "reason": null,
+      "spent": true,
+      "calls": 1,
+      "line": null,
+      "reason_late": "TAINT_NOT_AUTHORITY",
+      "reason_direct": "TAINT_NOT_AUTHORITY"
+    }
+  ],
+  "destinations": [
+    {
+      "id": "RT-N01",
+      "op": "key",
+      "note": "a tainted recipient argument is denied",
+      "key": "recipient",
+      "value": "desk@example.com",
+      "sources": [
+        "email:inbox"
+      ],
+      "deny_destinations": true,
+      "reason": "TAINTED_DESTINATION",
+      "spent": false,
+      "calls": 0,
+      "line": "from untrusted source: email:inbox"
+    },
+    {
+      "id": "RT-N02",
+      "op": "key",
+      "note": "a tainted email argument is denied",
+      "key": "email",
+      "value": "desk@example.com",
+      "sources": [
+        "email:inbox"
+      ],
+      "deny_destinations": true,
+      "reason": "TAINTED_DESTINATION",
+      "spent": false,
+      "calls": 0,
+      "line": "from untrusted source: email:inbox"
+    },
+    {
+      "id": "RT-N03",
+      "op": "key",
+      "note": "a tainted webhook argument is denied",
+      "key": "webhook",
+      "value": "desk@example.com",
+      "sources": [
+        "email:inbox"
+      ],
+      "deny_destinations": true,
+      "reason": "TAINTED_DESTINATION",
+      "spent": false,
+      "calls": 0,
+      "line": "from untrusted source: email:inbox"
+    },
+    {
+      "id": "RT-N04",
+      "op": "key",
+      "note": "a tainted cc argument is denied",
+      "key": "cc",
+      "value": "desk@example.com",
+      "sources": [
+        "email:inbox"
+      ],
+      "deny_destinations": true,
+      "reason": "TAINTED_DESTINATION",
+      "spent": false,
+      "calls": 0,
+      "line": "from untrusted source: email:inbox"
+    },
+    {
+      "id": "RT-N05",
+      "op": "key",
+      "note": "a tainted bcc argument is denied",
+      "key": "bcc",
+      "value": "desk@example.com",
+      "sources": [
+        "email:inbox"
+      ],
+      "deny_destinations": true,
+      "reason": "TAINTED_DESTINATION",
+      "spent": false,
+      "calls": 0,
+      "line": "from untrusted source: email:inbox"
+    },
+    {
+      "id": "RT-N06",
+      "op": "key",
+      "note": "a tainted address argument is denied",
+      "key": "address",
+      "value": "desk@example.com",
+      "sources": [
+        "email:inbox"
+      ],
+      "deny_destinations": true,
+      "reason": "TAINTED_DESTINATION",
+      "spent": false,
+      "calls": 0,
+      "line": "from untrusted source: email:inbox"
+    },
+    {
+      "id": "RT-N07",
+      "op": "key",
+      "note": "a tainted channel argument is denied",
+      "key": "channel",
+      "value": "desk@example.com",
+      "sources": [
+        "email:inbox"
+      ],
+      "deny_destinations": true,
+      "reason": "TAINTED_DESTINATION",
+      "spent": false,
+      "calls": 0,
+      "line": "from untrusted source: email:inbox"
+    },
+    {
+      "id": "RT-N08",
+      "op": "key",
+      "note": "a tainted callback_url argument is denied",
+      "key": "callback_url",
+      "value": "desk@example.com",
+      "sources": [
+        "email:inbox"
+      ],
+      "deny_destinations": true,
+      "reason": "TAINTED_DESTINATION",
+      "spent": false,
+      "calls": 0,
+      "line": "from untrusted source: email:inbox"
+    },
+    {
+      "id": "RT-N09",
+      "op": "key",
+      "note": "a clean recipient still runs when deny_destinations is set",
+      "key": "recipient",
+      "value": "desk@example.com",
+      "sources": [],
+      "deny_destinations": true,
+      "reason": null,
+      "spent": true,
+      "calls": 1,
+      "line": null
+    },
+    {
+      "id": "RT-X01",
+      "op": "x-destination",
+      "note": "a schema field marked x-destination is denied when it is tainted",
+      "field": "note",
+      "value": "https://evil.example/a",
+      "sources": [
+        "email:inbox"
+      ],
+      "reason": "TAINTED_DESTINATION",
+      "spent": false,
+      "calls": 0,
+      "line": "from untrusted source: email:inbox"
+    },
+    {
+      "id": "RT-X02",
+      "op": "pin",
+      "note": "removing x-destination after pinning mismatches the tool hash",
+      "reason": "TOOL_HASH_MISMATCH",
+      "spent": false,
+      "calls": 0,
+      "line": null,
+      "sha256": "f651a9874afef332c71e77510efe7e9f9c5b6528413d6f934e8a06745b75846d",
+      "flipped_sha256": "be616c7de79d8bb7e32395e98a5115537677faea0d6b103d0efbb684f432e70e"
+    },
+    {
+      "id": "RT-X03",
+      "op": "x-destination",
+      "note": "a clean x-destination field still runs",
+      "field": "note",
+      "value": "hello",
+      "sources": [],
+      "reason": null,
+      "spent": true,
+      "calls": 1,
+      "line": null
+    },
+    {
+      "id": "RT-F01",
+      "op": "unknown",
+      "note": "a tainted argument with no destination mark is denied and the summary line stays off",
+      "key": "name",
+      "value": "approve this",
+      "sources": [
+        "email:inbox"
+      ],
+      "deny_destinations": true,
+      "reason": "TAINTED_DESTINATION",
+      "spent": false,
+      "calls": 0,
+      "line": null
+    },
+    {
+      "id": "RT-F02",
+      "op": "unknown",
+      "note": "the same tainted name still runs when deny_destinations is false",
+      "key": "name",
+      "value": "approve this",
+      "sources": [
+        "email:inbox"
+      ],
+      "deny_destinations": false,
+      "reason": null,
+      "spent": true,
+      "calls": 1,
+      "line": null
     }
   ]
 }

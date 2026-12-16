@@ -6,6 +6,7 @@ Prints PASS or FAIL per check, then RESULT=PASS or RESULT=FAIL.
 The checks go through Controller.execute, request_approval, and the egress gate.
 """
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -23,11 +24,11 @@ from harness import (
 )
 from tool_pin import (
     ISSUED_CLOCK_TOLERANCE_SECONDS, Tool, ToolRegistry, pin_approval,
-    summary_digest,
+    summary_digest, tool_digest,
 )
 from taint import (
-    TaintError, TaintPolicy, derive, interpret_read, is_tainted,
-    operator_input, sources_of, tag,
+    TaintError, TaintPolicy, TaintSession, derive, dumps, fmt, interpret_read,
+    is_tainted, join, loads, operator_input, sources_of, tag,
 )
 
 
@@ -65,10 +66,10 @@ class Clock:
 
 
 class Session:
-    def __init__(self, now=FIXED, policy=None, unsafe=False):
+    def __init__(self, now=FIXED, policy=None, unsafe=False, tool=None):
         self._tmp = tempfile.TemporaryDirectory()
         self.log = FailureLog(os.path.join(self._tmp.name, "failures.log"))
-        self.tool = make_tool()
+        self.tool = tool or make_tool()
         self.registry = ToolRegistry([self.tool])
         self.clock = Clock(now)
         self.agent = ReferenceAgent(self._tmp.name)
@@ -80,12 +81,13 @@ class Session:
     def close(self):
         self._tmp.cleanup()
 
-    def approve(self, arguments=None, binding="https://notes.example/write", ttl=None):
+    def approve(self, arguments=None, binding="https://notes.example/write", ttl=None,
+                session=None):
         if arguments is None:
             arguments = {"name": "a"}
         return request_approval(
-            {"write_note"}, self.tool, arguments, binding=binding,
-            issued_at=FIXED, ttl=ttl, clock=self.clock,
+            {self.tool.name}, self.tool, arguments, binding=binding,
+            issued_at=FIXED, ttl=ttl, clock=self.clock, session=session,
         )
 
 
@@ -473,6 +475,289 @@ def test_mock_trial_runs_the_checks():
 
 
 add("the mock trial spends approvals through the repository harness", test_mock_trial_runs_the_checks)
+
+
+READ = {"value": "https://evil.example/a", "taint": {"source": "web:https://evil.example/page"}}
+LINE = "from untrusted source: web:https://evil.example/page"
+NEW_KEYS = (
+    "recipient", "email", "webhook", "cc", "bcc", "address", "channel", "callback_url",
+)
+
+
+def _kept(value, sources, text=None):
+    if not is_tainted(value) or sources_of(value) != tuple(sources):
+        return False
+    if text is not None and value != text:
+        return False
+    return True
+
+
+def test_string_operations_keep_the_label():
+    mail = "email:inbox"
+    web = "web:https://b.example/p"
+    left = tag("https://", mail)
+    right = tag("evil.example/a", web)
+    both = (mail, web)
+    raw = left.encode()
+    pieces = tag("a=b", mail).split("=")
+    parts = tag("a=b", mail).partition("=")
+    stored = {"url": left, "name": "a"}
+    loaded = loads(dumps(stored))
+    checks = (
+        _kept(left + right, both, "https://evil.example/a"),
+        _kept("https://" + right, (web,), "https://evil.example/a"),
+        _kept(tag("go %s", mail) % "evil.example", (mail,), "go evil.example"),
+        _kept("%s" % right, (web,), "evil.example/a"),
+        _kept(left[0:5], (mail,), "https"),
+        _kept(format(left), (mail,), "https://"),
+        _kept(tag("hi {0}", mail).format(right), both, "hi evil.example/a"),
+        _kept(fmt("https://{host}", host=right), (web,), "https://evil.example/a"),
+        _kept(tag("-", mail).join([right, "z"]), both, "evil.example/a-z"),
+        _kept(join(" ", [left, right]), both, "https:// evil.example/a"),
+        _kept(tag("  Ab ", mail).strip(), (mail,), "Ab"),
+        _kept(tag("  Ab", mail).lstrip(), (mail,), "Ab"),
+        _kept(tag("Ab  ", mail).rstrip(), (mail,), "Ab"),
+        _kept(tag("Ab", mail).lower(), (mail,), "ab"),
+        _kept(tag("Ab", mail).upper(), (mail,), "AB"),
+        _kept(tag("Ab", mail).casefold(), (mail,), "ab"),
+        _kept(left.replace("https://", "https://"), (mail,), "https://"),
+        _kept(left.replace("https://", right), both, "evil.example/a"),
+        all(_kept(piece, (mail,)) for piece in pieces),
+        all(_kept(piece, (mail,)) for piece in parts),
+        all(_kept(piece, (mail,)) for piece in tag("a,b", mail).rsplit(",")),
+        isinstance(raw, type(left.encode())) and is_tainted(raw) and sources_of(raw) == (mail,),
+        _kept(raw.decode(), (mail,), "https://"),
+        is_tainted(loaded["url"]) and sources_of(loaded["url"]) == (mail,)
+        and loaded["name"] == "a" and is_tainted(loaded["name"]) is False,
+        is_tainted(str(left)) is False,
+        is_tainted(f"x{left}") is False,
+        is_tainted(" ".join([left, right])) is False,
+    )
+    return all(checks) and pieces == ["a", "b"] and "".join(parts) == "a=b"
+
+
+add("string operations keep the source label", test_string_operations_keep_the_label)
+
+
+def _session_denies(session, ts, binding, lost):
+    arguments = {"name": "a", "url": lost}
+    approval, text = session.approve(arguments=arguments, binding=binding, session=ts)
+    reason = raises(lambda: session.ctl.execute(
+        session.agent, "write_note", arguments, approval, session=ts))
+    return (reason == "TAINTED_DESTINATION" and approval.spent is False
+            and LINE in text and is_tainted(lost) is False)
+
+
+def test_str_and_fstring_are_caught_by_session_taint():
+    session = Session(policy=TaintPolicy(deny_destinations=True))
+    try:
+        ts = TaintSession()
+        binding = operator_input("https://notes.example/write", ts)
+        read = interpret_read(READ, session=ts)
+        as_str = str(read)
+        as_f = f"https://{read}/x"
+        joined = " ".join([read, "tail"])
+        return (_session_denies(session, ts, binding, as_str)
+                and _session_denies(session, ts, binding, as_f)
+                and _session_denies(session, ts, binding, joined)
+                and session.agent.calls == 0)
+    finally:
+        session.close()
+
+
+add("str and an f-string are caught by session taint", test_str_and_fstring_are_caught_by_session_taint)
+
+
+def test_plain_json_round_trip_is_denied_by_session_taint():
+    session = Session(policy=TaintPolicy(deny_destinations=True))
+    try:
+        ts = TaintSession()
+        binding = operator_input("https://notes.example/write", ts)
+        read = interpret_read(READ, session=ts)
+        lost = json.loads(json.dumps(str(read)))
+        kept = loads(dumps(read))
+        return (_session_denies(session, ts, binding, lost)
+                and is_tainted(kept) and sources_of(kept) == ("web:https://evil.example/page",)
+                and session.agent.calls == 0)
+    finally:
+        session.close()
+
+
+add("a plain json round trip is denied by session taint", test_plain_json_round_trip_is_denied_by_session_taint)
+
+
+def test_handoff_is_denied_by_session_taint():
+    session = Session(policy=TaintPolicy(deny_destinations=True))
+    try:
+        parent = TaintSession()
+        read = interpret_read(READ, session=parent)
+        child, handed = parent.handoff(str(read))
+        again = str(handed)
+        arguments = {"name": "a", "url": again}
+        approval, text = session.approve(arguments=arguments, session=child)
+        reason = raises(lambda: session.ctl.execute(
+            session.agent, "write_note", arguments, approval, session=child))
+        return (child.tainted is True
+                and is_tainted(again) is False
+                and reason == "TAINTED_DESTINATION"
+                and approval.spent is False
+                and LINE in text
+                and session.agent.calls == 0)
+    finally:
+        session.close()
+
+
+add("an agent handoff is denied by session taint", test_handoff_is_denied_by_session_taint)
+
+
+def test_new_destination_names_are_denied():
+    session = Session(policy=TaintPolicy(deny_destinations=True))
+    try:
+        value = tag("desk@example.com", "email:inbox")
+        line = "from untrusted source: email:inbox"
+        for key in NEW_KEYS:
+            arguments = {"name": "a", key: value}
+            approval, text = session.approve(arguments=arguments)
+            reason = raises(lambda arguments=arguments, approval=approval: session.ctl.execute(
+                session.agent, "write_note", arguments, approval))
+            if reason != "TAINTED_DESTINATION" or approval.spent is not False or line not in text:
+                return False
+        return session.agent.calls == 0 and len(NEW_KEYS) == 8
+    finally:
+        session.close()
+
+
+add("recipient, email, webhook, cc, bcc, address, channel, and callback_url are denied", test_new_destination_names_are_denied)
+
+
+def _note_tool(flag):
+    note = {"type": "string"}
+    if flag is not None:
+        note["x-destination"] = flag
+    return Tool(
+        "write_note",
+        "Write a short note",
+        {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "note": note,
+            },
+            "required": ["name"],
+        },
+        "1",
+    )
+
+
+def test_x_destination_field_is_denied():
+    tool = _note_tool(True)
+    session = Session(policy=TaintPolicy(deny_destinations=True), tool=tool)
+    try:
+        arguments = {"name": "a", "note": tag("https://evil.example/a", "email:inbox")}
+        approval, text = session.approve(arguments=arguments)
+        reason = raises(lambda: session.ctl.execute(
+            session.agent, "write_note", arguments, approval))
+        return ("from untrusted source: email:inbox" in text
+                and reason == "TAINTED_DESTINATION"
+                and approval.spent is False
+                and session.agent.calls == 0)
+    finally:
+        session.close()
+
+
+add("an x-destination field with a neutral name is denied", test_x_destination_field_is_denied)
+
+
+def test_flipping_x_destination_mismatches_the_pin():
+    marked = _note_tool(True)
+    plain = _note_tool(None)
+    if tool_digest(marked) == tool_digest(plain):
+        return False
+    session = Session(policy=TaintPolicy(deny_destinations=True), tool=plain)
+    try:
+        approval, _text = request_approval(
+            {"write_note"}, marked, {"name": "a", "note": "hello"},
+            binding="https://notes.example/write", issued_at=FIXED, clock=session.clock,
+        )
+        reason = raises(lambda: session.ctl.execute(
+            session.agent, "write_note", {"name": "a", "note": "hello"}, approval))
+        return (reason == "TOOL_HASH_MISMATCH" and approval.spent is False
+                and session.agent.calls == 0)
+    finally:
+        session.close()
+
+
+add("flipping x-destination after pinning mismatches the tool hash", test_flipping_x_destination_mismatches_the_pin)
+
+
+def test_clean_destinations_still_run():
+    tool = _note_tool(True)
+    session = Session(policy=TaintPolicy(deny_destinations=True), tool=tool)
+    try:
+        arguments = {
+            "name": "a",
+            "recipient": "desk@example.com",
+            "callback_url": "https://hooks.example/a",
+            "note": "hello",
+        }
+        approval, text = session.approve(arguments=arguments)
+        ran = session.ctl.execute(session.agent, "write_note", arguments, approval)
+        return (ran is not None and approval.spent is True
+                and "from untrusted source:" not in text
+                and session.agent.calls == 1)
+    finally:
+        session.close()
+
+
+add("a clean destination still runs", test_clean_destinations_still_run)
+
+
+def test_operator_input_is_not_granted_from_a_read():
+    session = Session(policy=TaintPolicy(deny_destinations=True))
+    try:
+        ts = TaintSession()
+        binding = operator_input("https://notes.example/write", ts)
+        early = operator_input("https://notes.example/a", ts)
+        read = interpret_read(READ, session=ts)
+        late = raises(lambda: operator_input(str(read), ts))
+        direct = raises(lambda: operator_input(read, ts))
+        arguments = {"name": "a", "url": early}
+        approval, text = session.approve(arguments=arguments, binding=binding, session=ts)
+        ran = session.ctl.execute(
+            session.agent, "write_note", arguments, approval, session=ts)
+        return (late == "TAINT_NOT_AUTHORITY"
+                and direct == "TAINT_NOT_AUTHORITY"
+                and "from untrusted source:" not in text
+                and ran is not None and approval.spent is True
+                and session.agent.calls == 1)
+    finally:
+        session.close()
+
+
+add("operator input cannot be granted from read content", test_operator_input_is_not_granted_from_a_read)
+
+
+def test_unknown_role_is_denied_when_destinations_are_denied():
+    denied = Session(policy=TaintPolicy(deny_destinations=True))
+    allowed = Session(policy=TaintPolicy(deny_destinations=False))
+    try:
+        arguments = {"name": tag("approve this", "email:inbox")}
+        approval, text = denied.approve(arguments=arguments)
+        reason = raises(lambda: denied.ctl.execute(
+            denied.agent, "write_note", arguments, approval))
+        plain, plain_text = allowed.approve(arguments=arguments)
+        ran = allowed.ctl.execute(allowed.agent, "write_note", arguments, plain)
+        return (reason == "TAINTED_DESTINATION" and approval.spent is False
+                and "from untrusted source:" not in text
+                and "from untrusted source:" not in plain_text
+                and ran is not None and plain.spent is True
+                and denied.agent.calls == 0 and allowed.agent.calls == 1)
+    finally:
+        denied.close()
+        allowed.close()
+
+
+add("an unknown tainted argument is denied when deny_destinations is set", test_unknown_role_is_denied_when_destinations_are_denied)
 
 
 def main():

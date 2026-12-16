@@ -363,18 +363,22 @@ class EgressGate:
             raise
         return gate
 
-    def ingest(self, text, source=None):
+    def ingest(self, text, source=None, session=None):
         """Content the agent reads. Returned as labeled data. No fetch and no render.
 
         The return value compares equal to text. It carries a source. A missing
         or unsafe source is recorded as 'unknown', and the value stays tainted.
+        When session is set, or a TaintSession is active, that tainted read
+        sticks for the rest of the session.
         """
-        from taint import is_tainted, tag
+        from taint import is_tainted, note_session, tag
         if not isinstance(text, str):
             raise EgressBlocked("MALFORMED_URL")
         if is_tainted(text):
-            return text
-        return tag(text, source if source is not None else "unknown", "ingest")
+            result = text
+        else:
+            result = tag(text, source if source is not None else "unknown", "ingest")
+        return note_session(session, result)
 
     def canonical_url(self, url):
         node = classify(url)

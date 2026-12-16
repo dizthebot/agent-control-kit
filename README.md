@@ -95,22 +95,24 @@ python3 -I -S run_summary_chars.py
 
 ## Read-side taint
 
-A value read through `ingest`, or a tool result passed through `interpret_read`, carries a source label. `derive` keeps that label on a value built from it. A missing taint field on a tool result is tainted, with source `unknown`. A read cannot mark itself clean.
+A value read through `ingest`, or a tool result passed through `interpret_read`, carries a source label. `derive` keeps that label on a value built from it. So do the string operations on a labeled string: concatenation, percent formatting, slicing, `format`, `join` when the separator or an element is labeled, `strip`, case folding, `replace`, `split`, and `encode`/`decode`. `fmt` is the helper for a format template. A missing taint field on a tool result is tainted, with source `unknown`. A read cannot mark itself clean.
+
+`dumps` and `loads` store a tainted value as a `{"value", "taint"}` envelope and restore the label. A plain `json` round trip drops it. Anything read back from storage has to go through `loads` or `interpret_read`.
+
+A bare f-string and `str()` cannot be intercepted. `str.join` on a plain separator cannot either. A `TaintSession` is optional and off unless the caller opens one. After any tainted read in that session, a destination argument that was not marked with `operator_input` before the read is treated as tainted. `deny_destinations=True` denies it. Otherwise the summary gains the untrusted line. `operator_input` refuses a tainted value, and it refuses a new mark after that read, so read content cannot grant the mark. `handoff` opens the next agent's session with the same flag.
 
 Tainted content does not grant an approval. Text that says `approve this` is not an approval. It also does not add an egress host, change a tool pin, choose a TTL, or loosen taint policy. Those stay on the human approval path.
 
-When a call's target or a destination argument is tainted, the approval summary gains the line `from untrusted source: <source>`. That line is part of the summary hash. The destination keys are `destination`, `endpoint`, `host`, `href`, `target`, `to`, and `url`.
+When a call's target or a destination argument is tainted, the approval summary gains the line `from untrusted source: <source>`. That line is part of the summary hash. The destination keys are `destination`, `endpoint`, `host`, `href`, `target`, `to`, `url`, `address`, `bcc`, `callback_url`, `cc`, `channel`, `email`, `recipient`, and `webhook`. A schema property with `x-destination` set to true is a destination as well. That flag sits inside the tool schema, so the tool pin already hashes it, and a schema with no such flag hashes as before. With `deny_destinations=True`, a tainted argument whose role is unknown is denied too. The approval is not spent.
 
 Egress denies a tainted destination whose host is not already on the allowlist. That deny does not spend an approval. A tainted URL whose host is already listed is released. The policy can deny every tainted egress destination, or not deny on taint. The trial scripts load the repository harness, so the pin, the summary, and the expiry run there too.
-
-Taint is tracked for values that pass through these functions. A new string, including a paraphrase of tainted text, is not labeled unless it passes through `derive`.
 
 ```sh
 python3 -I -S run_taint.py
 python3 -I -S vectors/read-taint/run_vectors.py
 ```
 
-`run_taint.py` runs 16 checks. The vector run recomputes 33 published results (5 propagation cases, 5 reads, 5 summaries, 7 policy decisions, 5 authority refusals, 6 clock verdicts). See [docs/READ_TAINT.md](docs/READ_TAINT.md). These checks are not a measurement of a deployed assistant.
+`run_taint.py` runs 26 checks. The vector run recomputes 69 published results (5 propagation cases, 5 reads, 5 summaries, 7 policy decisions, 5 authority refusals, 6 clock verdicts, 16 label operations, 6 session cases, and 14 destination cases). See [docs/READ_TAINT.md](docs/READ_TAINT.md). These checks are not a measurement of a deployed assistant.
 
 ## Spend cap
 
