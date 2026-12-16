@@ -5,6 +5,7 @@
 Prints PASS or FAIL per check, then RESULT=PASS or RESULT=FAIL.
 """
 import hashlib
+import ipaddress
 import json
 import os
 import sys
@@ -235,7 +236,11 @@ def test_mapped_form_matches_only_itself():
         one = gate.fetch("https://[::ffff:127.0.0.1]/")
         two = gate.fetch("https://[::ffff:7f00:1]/")
         v4 = raises(lambda: gate.fetch("https://127.0.0.1/"))
-        return one == two == ["https://[::ffff:7f00:1]/"] and v4 == "HOST_NOT_ALLOWLISTED"
+        # The printed form of an IPv4-mapped address follows ipaddress.
+        # Python 3.13 uses a dotted quad. Both spellings still match each other.
+        shown = ipaddress.IPv6Address("::ffff:7f00:1").compressed
+        expect = "https://[%s]/" % shown
+        return one == two == [expect] and v4 == "HOST_NOT_ALLOWLISTED"
 
 
 add("the two spellings of one IPv4-mapped address match each other only", test_mapped_form_matches_only_itself)
