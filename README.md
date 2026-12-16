@@ -176,7 +176,7 @@ python3 -I -S run_resolved_target.py
 python3 -I -S vectors/resolved-target/run_vectors.py
 ```
 
-`run_resolved_target.py` runs 20 checks. The vector run recomputes 16 published decisions. See [docs/RESOLVED_TARGET.md](docs/RESOLVED_TARGET.md). These checks are not a measurement of a deployed assistant. DNS rebinding remains an egress limit. The nine-line summary hash and the spend example hash are unchanged.
+The resolver and the Target comparison are off unless the tool sets `resolver` or `uses_target`. `run_resolved_target.py` runs 29 checks, including the opt-in examples for a group alias, a symlink swap, and a decoy Target. The vector run recomputes 16 published decisions. See [docs/RESOLVED_TARGET.md](docs/RESOLVED_TARGET.md). These checks are not a measurement of a deployed assistant. DNS rebinding remains an egress limit. The nine-line summary hash and the spend example hash are unchanged.
 
 ## Integrity
 

@@ -1177,8 +1177,13 @@ def _peel_last_word(word):
 _EXTRA_EXACT_ROLES = frozenset(("hostname", "dst", "ip"))
 # A role that is not the last word still counts when every word after it
 # is a role or one of these collectors. addressBookVersion, channelSurfing,
-# and ccTLD are not in that shape.
-_TRAILER_WORDS = frozenset(("list", "ids", "addrs", "value"))
+# and ccTLD are not in that shape. number/no/user/port keep phoneNumber,
+# phoneNos, toUsers, and dstPort. value is not in this set: it counts only
+# after url, so URLValue matches and toValue does not.
+_TRAILER_WORDS = frozenset((
+    "list", "ids", "addrs",
+    "number", "numbers", "no", "nos", "user", "users", "port",
+))
 
 
 def _form_is_role(form):
@@ -1193,6 +1198,13 @@ def _form_is_role(form):
 
 def _word_is_role(word):
     return any(_form_is_role(form) for form in _peel_last_word(word))
+
+
+def _url_value(words):
+    """value is a trailer only after url, so URLValue matches and toValue does not."""
+    if len(words) < 2 or words[-1] != "value":
+        return False
+    return any(form == "url" for form in _peel_last_word(words[-2]))
 
 
 def _suffix_has_role(words):
@@ -1242,8 +1254,13 @@ def is_destination_name(key, session=None):
     and hostnames peels to it. The last word is peeled once, at most three
     endings: a plural s, es after ss, x, or sh, list, ids, addrs, or digits.
     A role that is not last still matches when every word after it is a
-    role or list, ids, addrs, or value, which is how addressesList matches.
-    ccTLD, addressBookVersion, and channelSurfing do not. tos, IDs, and
+    role or list, ids, addrs, number, numbers, no, nos, user, users, or
+    port. That is how addressesList, phoneNumber, phoneNos, toUsers, and
+    dstPort match. value counts only after url, so URLValue matches and
+    toValue, ccValue, and channelValue do not. A joined form that starts
+    with ipv4 or ipv6 matches, which covers ip_v4, IPv4, and ipv6Address.
+    ccTLD, addressBookVersion, channelSurfing, urlPath, webhookSecret,
+    recipientName, emailSubject, and linkText do not. tos, IDs, and
     hostsFileVersion do not. While a session is tainted, a key that still
     contains a non-ASCII character is a destination. name is not. The match
     is a heuristic. x-destination is the exact mechanism.
@@ -1262,9 +1279,12 @@ def is_destination_name(key, session=None):
         return False
     if words[0] == "host":
         return True
-    if _suffix_has_role(words):
+    flat = "".join(words)
+    if flat.startswith("ipv4") or flat.startswith("ipv6"):
         return True
-    if _long_suffix_at_boundary("".join(words), words):
+    if _suffix_has_role(words) or _url_value(words):
+        return True
+    if _long_suffix_at_boundary(flat, words):
         return True
     return False
 
@@ -1521,7 +1541,9 @@ def destination_sources(value, schema=None, session=None):
     A long role such as url or email may be a suffix. to, cc, bcc, host,
     dst, and ip match as a whole word. hostname matches as a word. A role
     that is not last matches when the words after it are roles or the
-    collectors list, ids, addrs, and value. Schema paths with
+    collectors list, ids, addrs, number, numbers, no, nos, user, users,
+    and port. value counts only after url. A joined form that starts with
+    ipv4 or ipv6 is a destination. Schema paths with
     x-destination true count too. When session has seen a tainted read, a
     destination that is not operator input for that session contributes
     the session sources. A key that still has a non-ASCII character does

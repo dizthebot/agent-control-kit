@@ -15,10 +15,14 @@ A tool may set `uses_target`. For that non-egress tool the Target line must
 equal the normalized destination arguments. No destination argument forces
 Target: (none). The egress gate is a separate check.
 
-write_resolved opens with O_NOFOLLOW where that flag exists and compares
-the inode of the descriptor it holds before it writes. Where the flag is
-absent, it writes nothing.
+write_resolved opens with O_NOFOLLOW and O_NONBLOCK where those flags
+exist, compares the inode, truncates, then writes. A non-regular file
+and a hard link are refused. Where a required flag is absent, it writes
+nothing.
+
+The resolver and uses_target are off unless the tool sets them.
 """
+import fcntl
 import json
 import os
 import stat
@@ -80,8 +84,17 @@ def _check_path_text(text):
         raise ResolvedTargetError(X_RESOLVED_TARGET_INVALID)
 
 
+_GROUP_DEPTH = 32
+
+
 class GroupDirectory:
-    """Alias to member strings. The caller mutates it between resolve calls."""
+    """Alias to member strings. The caller mutates it between resolve calls.
+
+    A member whose normalized text is itself a key in this directory is a
+    group and is expanded. Any other member is a leaf address. An empty
+    group is refused. A cycle, including a group that contains itself, is
+    refused. A chain deeper than 32 groups is refused.
+    """
 
     def __init__(self):
         self._raw = {}
@@ -112,19 +125,38 @@ class GroupDirectory:
         self._raw[key] = kept
 
     def members_of(self, alias):
+        """Sorted leaf addresses, with nested groups expanded."""
         key = normalize_token(alias)
         if key not in self._raw:
             raise ResolvedTargetError(X_RESOLVED_TARGET_INVALID)
         found = []
         seen = set()
-        for item in self._raw[key]:
-            token = normalize_token(item)
-            if token in seen:
-                continue
-            seen.add(token)
-            found.append(token)
+        self._expand(key, set(), set(), found, seen, 0)
+        if not found:
+            raise ResolvedTargetError(X_RESOLVED_TARGET_INVALID)
         found.sort()
         return found
+
+    def _expand(self, key, stack, done, found, seen, depth):
+        if depth > _GROUP_DEPTH:
+            raise ResolvedTargetError(X_RESOLVED_TARGET_INVALID)
+        if key in stack:
+            raise ResolvedTargetError(X_RESOLVED_TARGET_INVALID)
+        if key in done:
+            return
+        raw = self._raw.get(key)
+        if not raw:
+            raise ResolvedTargetError(X_RESOLVED_TARGET_INVALID)
+        stack.add(key)
+        for item in raw:
+            token = normalize_token(item)
+            if token in self._raw:
+                self._expand(token, stack, done, found, seen, depth + 1)
+            elif token not in seen:
+                seen.add(token)
+                found.append(token)
+        stack.remove(key)
+        done.add(key)
 
 
 class GroupResolver:
@@ -175,7 +207,9 @@ def resolve_path(path, argument="path"):
             st = os.lstat(real)
         except OSError:
             raise ResolvedTargetError(X_RESOLVED_TARGET_INVALID)
-        if stat.S_ISLNK(st.st_mode):
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise ResolvedTargetError(X_RESOLVED_TARGET_INVALID)
+        if st.st_nlink > 1:
             raise ResolvedTargetError(X_RESOLVED_TARGET_INVALID)
         return {
             "argument": argument,
@@ -228,14 +262,22 @@ def canonical_snapshot(snapshot):
     return text
 
 
-def apply_resolved(params, snapshot):
+def apply_resolved(params, canonical):
     """Replace the alias or unresolved path on the frozen params object.
 
-    Group arguments become a new list of members. Path arguments become a
-    new dict of the resolved fields. The caller's original object is not
-    this dict.
+    canonical is the JSON text that was compared to the approval. The
+    values act() receives are parsed from that text. A list the resolver
+    still holds is not used, so a later append on that list is not what
+    act() sees. Group arguments become a new list of members. Path
+    arguments become a new dict of the resolved fields.
     """
-    if type(params) is not dict or type(snapshot) is not dict:
+    if type(params) is not dict or type(canonical) is not str:
+        raise ResolvedTargetError(X_RESOLVED_TARGET_INVALID)
+    try:
+        snapshot = json.loads(canonical)
+    except ValueError:
+        raise ResolvedTargetError(X_RESOLVED_TARGET_INVALID)
+    if type(snapshot) is not dict:
         raise ResolvedTargetError(X_RESOLVED_TARGET_INVALID)
     arg = snapshot.get("argument")
     kind = snapshot.get("kind")
@@ -243,7 +285,7 @@ def apply_resolved(params, snapshot):
         raise ResolvedTargetError(X_RESOLVED_TARGET_INVALID)
     if kind == "group":
         members = snapshot.get("members")
-        if type(members) is not list:
+        if type(members) is not list or any(type(item) is not str for item in members):
             raise ResolvedTargetError(X_RESOLVED_TARGET_INVALID)
         params[arg] = list(members)
         return params
@@ -285,18 +327,21 @@ def enforced_binding(binding, arguments, schema):
 
 
 def freeze_params(value, depth=0):
-    """One deep copy of containers. Immutable leaves are shared.
+    """One deep copy of containers. Two string types are shared.
 
-    A str subclass, including a tainted string, is shared because its
-    characters cannot be replaced. A nested list or dict is a new object.
-    A value this walk cannot copy raises X_PARAMS_NOT_COPYABLE.
+    Exact str, TaintedStr, and OperatorStr are shared. Their characters
+    are the text the checks read, and those types do not replace that text
+    from __format__ or encode. Any other str subclass is
+    X_PARAMS_NOT_COPYABLE. A nested list or dict is a new object.
     """
-    from taint import Tainted
+    from taint import OperatorStr, Tainted, TaintedStr
     if depth > _FREEZE_DEPTH:
         raise ResolvedTargetError(X_PARAMS_NOT_COPYABLE)
     if value is None or type(value) is bool or type(value) is int or type(value) is float:
         return value
-    if isinstance(value, str) or type(value) is bytes:
+    if type(value) is str or type(value) is TaintedStr or type(value) is OperatorStr:
+        return value
+    if type(value) is bytes:
         return value
     if type(value) is dict:
         copied = {}
@@ -364,7 +409,8 @@ def write_resolved(snapshot, data):
     if type(data) is not bytes:
         raise ResolvedTargetError(X_RESOLVED_TARGET_INVALID)
     flag = _nofollow_flag()
-    if flag is None:
+    nonblock = getattr(os, "O_NONBLOCK", None)
+    if flag is None or type(nonblock) is not int:
         raise ResolvedTargetError(X_NOFOLLOW_UNAVAILABLE)
     if snapshot.get("exists") is True:
         parent = os.path.dirname(snapshot.get("path") or "")
@@ -372,10 +418,23 @@ def write_resolved(snapshot, data):
         dir_fd = _open_dir_nofollow(parent, flag)
         file_fd = None
         try:
-            file_fd = os.open(name, os.O_WRONLY | flag, dir_fd=dir_fd)
-            st = os.fstat(file_fd)
+            probe = os.open(name, os.O_RDONLY | nonblock | flag, dir_fd=dir_fd)
+            try:
+                st = os.fstat(probe)
+            finally:
+                os.close(probe)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:
+                raise ResolvedTargetError(X_RESOLVED_TARGET_INVALID)
             if st.st_dev != snapshot.get("dev") or st.st_ino != snapshot.get("ino"):
                 raise ResolvedTargetError(X_RESOLVED_TARGET_CHANGED)
+            file_fd = os.open(name, os.O_WRONLY | nonblock | flag, dir_fd=dir_fd)
+            st = os.fstat(file_fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:
+                raise ResolvedTargetError(X_RESOLVED_TARGET_INVALID)
+            if st.st_dev != snapshot.get("dev") or st.st_ino != snapshot.get("ino"):
+                raise ResolvedTargetError(X_RESOLVED_TARGET_CHANGED)
+            _clear_nonblock(file_fd, nonblock)
+            os.ftruncate(file_fd, 0)
             os.write(file_fd, data)
         except ResolvedTargetError:
             raise
@@ -395,8 +454,15 @@ def write_resolved(snapshot, data):
         if st.st_dev != snapshot.get("dev") or st.st_ino != snapshot.get("ino"):
             raise ResolvedTargetError(X_RESOLVED_TARGET_CHANGED)
         file_fd = os.open(
-            name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | flag, 0o600, dir_fd=dir_fd,
+            name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | nonblock | flag,
+            0o600,
+            dir_fd=dir_fd,
         )
+        created = os.fstat(file_fd)
+        if not stat.S_ISREG(created.st_mode) or created.st_nlink > 1:
+            raise ResolvedTargetError(X_RESOLVED_TARGET_INVALID)
+        _clear_nonblock(file_fd, nonblock)
         os.write(file_fd, data)
     except ResolvedTargetError:
         raise
@@ -406,3 +472,8 @@ def write_resolved(snapshot, data):
         if file_fd is not None:
             os.close(file_fd)
         os.close(dir_fd)
+
+
+def _clear_nonblock(fd, nonblock):
+    current = fcntl.fcntl(fd, fcntl.F_GETFL)
+    fcntl.fcntl(fd, fcntl.F_SETFL, current & ~nonblock)

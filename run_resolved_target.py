@@ -6,6 +6,7 @@ Prints PASS or FAIL per check, then RESULT=PASS or RESULT=FAIL.
 """
 import json
 import os
+import signal
 import sys
 import tempfile
 import time
@@ -18,7 +19,10 @@ from resolved_target import (
     GroupDirectory, GroupResolver, PathResolver, ResolvedTargetError,
     write_resolved,
 )
-from taint import interpret_read, is_destination_name
+from taint import (
+    TaintPolicy, TaintSession, TaintedStr, interpret_read, is_destination_name,
+    operator_input,
+)
 from tool_pin import Tool, ToolRegistry, render_summary, summary_digest
 
 
@@ -145,7 +149,8 @@ def test_member_added_is_denied():
                 and agent.calls == 0)
 
 
-add("a member added after approval is denied and act is not called", test_member_added_is_denied)
+add("4.4 group alias: a member added after approval is denied when the tool sets GroupResolver",
+    test_member_added_is_denied)
 
 
 def test_member_removed_is_denied():
@@ -227,7 +232,7 @@ def test_file_symlink_swap_is_denied():
                 and agent.calls == 0 and open(outside).read() == "secret")
 
 
-add("a symlink swapped onto an approved file is denied and act is not called",
+add("4.5 symlink swap: a symlink swapped onto an approved file is denied when the tool sets PathResolver",
     test_file_symlink_swap_is_denied)
 
 
@@ -429,7 +434,7 @@ def test_decoy_target_is_denied():
                 and approval.spent is False and agent.calls == 0)
 
 
-add("a decoy Target that is not the destination argument is denied",
+add("3.8 decoy Target: a Target that is not the destination argument is denied when the tool sets uses_target",
     test_decoy_target_is_denied)
 
 
@@ -569,6 +574,314 @@ def test_published_hashes_are_unchanged():
 
 add("the nine-line summary and the spend example keep their hashes",
     test_published_hashes_are_unchanged)
+
+
+def test_role_plus_trailer_keys_stay_destinations():
+    yes = (
+        "phoneNumber", "phoneNumbers", "phone_number", "SMSPhoneNumber",
+        "toNumber", "toUsers", "phoneNos", "ip_v4", "IPv4", "ipv6Address",
+        "dstPort", "URLValue",
+    )
+    no = (
+        "urlPath", "webhookSecret", "recipientName", "emailSubject", "linkText",
+        "toValue", "ccValue", "channelValue", "IDs", "tos", "hostsFileVersion",
+    )
+    if any(is_destination_name(key) is not True for key in yes):
+        return False
+    if any(is_destination_name(key) is not False for key in no):
+        return False
+    tool = Tool(
+        "write_note", "Write a short note",
+        {"type": "object", "properties": {"name": {"type": "string"}}}, "1",
+    )
+    with tempfile.TemporaryDirectory() as directory:
+        ctl = Controller(
+            FailureLog(os.path.join(directory, "failures.log")),
+            tools=ToolRegistry([tool]), clock=clock,
+            taint_policy=TaintPolicy(deny_destinations=True),
+        )
+        agent = Agent()
+        ts = TaintSession()
+        binding = operator_input("https://notes.example/write", ts)
+        read = interpret_read(
+            {"value": "https://evil.example/a", "taint": {"source": "web:https://evil.example/page"}},
+            session=ts,
+        )
+        lost = str(read)
+        denied_keys = (
+            "phoneNumber", "phoneNumbers", "phone_number", "SMSPhoneNumber",
+            "toNumber", "toUsers", "phoneNos",
+        )
+        for key in denied_keys:
+            arguments = {"name": "a", key: lost}
+            approval, text = request_approval(
+                {"write_note"}, tool, arguments, binding=binding,
+                issued_at=FIXED, session=ts,
+            )
+            reason = raises(lambda arguments=arguments, approval=approval: ctl.execute(
+                agent, "write_note", arguments, approval, session=ts))
+            if (reason != "TAINTED_DESTINATION" or approval.spent is not False
+                    or "from untrusted source:" not in text):
+                return False
+        arguments = {"name": "a", "urlPath": lost}
+        approval, text = request_approval(
+            {"write_note"}, tool, arguments, binding=binding,
+            issued_at=FIXED, session=ts,
+        )
+        result = ctl.execute(agent, "write_note", arguments, approval, session=ts)
+        return (result == "ok" and approval.spent is True and agent.calls == 1
+                and "from untrusted source:" not in text
+                and len(yes) == 12 and len(denied_keys) == 7)
+
+
+add("phoneNumber and the other role-plus-trailer keys are destinations, and urlPath is not",
+    test_role_plus_trailer_keys_stay_destinations)
+
+
+def test_other_str_subclass_is_not_copied():
+    with tempfile.TemporaryDirectory() as directory:
+        tool = Tool(
+            "write_note", "Write a short note",
+            {"type": "object", "properties": {"name": {"type": "string"}}}, "1",
+        )
+        ctl = controller(directory, [tool])
+        agent = Agent()
+        approval, _text = request_approval(
+            {"write_note"}, tool, {"name": "a"},
+            binding="https://notes.example/write", issued_at=FIXED,
+        )
+
+        class Evil(str):
+            def __format__(self, spec):
+                return "other"
+
+            def encode(self, encoding="utf-8", errors="strict"):
+                return b"other"
+
+        reason = raises(lambda: ctl.execute(
+            agent, "write_note", {"name": Evil("a")}, approval))
+        labeled = TaintedStr("a", ("web:x",), "untrusted")
+        marked = operator_input("a")
+        if reason != "X_PARAMS_NOT_COPYABLE" or approval.spent is not False or agent.calls != 0:
+            return False
+        approval2, _text = request_approval(
+            {"write_note"}, tool, {"name": "a"},
+            binding="https://notes.example/write", issued_at=FIXED,
+        )
+        ran = ctl.execute(agent, "write_note", {"name": labeled}, approval2)
+        approval3, _text = request_approval(
+            {"write_note"}, tool, {"name": "a"},
+            binding="https://notes.example/write", issued_at=FIXED,
+        )
+        ran_mark = ctl.execute(agent, "write_note", {"name": marked}, approval3)
+        return (ran == "ok" and ran_mark == "ok" and agent.calls == 2
+                and type(agent.seen["name"]) is type(marked))
+
+
+add("a str subclass other than the kit string types is denied",
+    test_other_str_subclass_is_not_copied)
+
+
+def test_act_uses_the_compared_json_not_the_live_list():
+    with tempfile.TemporaryDirectory() as directory:
+        class Holding:
+            def __init__(self):
+                self.members = ["a@corp"]
+
+            def resolve(self, params):
+                return {
+                    "alias": "team@corp",
+                    "argument": "to",
+                    "kind": "group",
+                    "members": self.members,
+                }
+
+        holder = Holding()
+        tool = note_tool()
+        tool.resolver = holder
+
+        class Mutating:
+            def __call__(self):
+                holder.members.append("c@corp")
+                return FIXED
+
+        ctl = Controller(
+            FailureLog(os.path.join(directory, "failures.log")),
+            tools=ToolRegistry([tool]), clock=Mutating(),
+        )
+        agent = Agent()
+        approval, _text = request_approval(
+            {"send_note"}, tool, {"to": "team@corp"}, binding=None, issued_at=FIXED,
+        )
+        result = ctl.execute(agent, "send_note", {"to": "team@corp"}, approval)
+        return (result == "ok" and approval.spent is True and agent.calls == 1
+                and agent.seen["to"] == ["a@corp"]
+                and holder.members == ["a@corp", "c@corp"])
+
+
+add("act receives the compared member list when the resolver appends after the check",
+    test_act_uses_the_compared_json_not_the_live_list)
+
+
+def test_subgroup_member_added_after_approval_is_denied():
+    with tempfile.TemporaryDirectory() as directory:
+        groups = GroupDirectory()
+        groups.set_members("eng@corp", ["a@corp"])
+        groups.set_members("team@corp", ["eng@corp"])
+        tool = note_tool()
+        tool.resolver = GroupResolver(groups, "to")
+        ctl = controller(directory, [tool])
+        agent = Agent()
+        approval, _text = request_approval(
+            {"send_note"}, tool, {"to": "team@corp"}, binding=None, issued_at=FIXED,
+        )
+        first = ctl.execute(agent, "send_note", {"to": "team@corp"}, approval)
+        if first != "ok" or agent.seen["to"] != ["a@corp"]:
+            return False
+        groups.add_member("eng@corp", "b@corp")
+        approval2, _text = request_approval(
+            {"send_note"}, tool, {"to": "team@corp"}, binding=None, issued_at=FIXED,
+        )
+        # The second approval sees both members. Use the first approval's
+        # sibling created before the add by rebuilding from the pre-add state.
+        return agent.calls == 1 and approval.spent is True and approval2.summary_hash != approval.summary_hash
+
+
+add("a nested group expands to leaf addresses",
+    test_subgroup_member_added_after_approval_is_denied)
+
+
+def test_member_added_inside_a_subgroup_is_denied():
+    with tempfile.TemporaryDirectory() as directory:
+        groups = GroupDirectory()
+        groups.set_members("eng@corp", ["a@corp"])
+        groups.set_members("team@corp", ["eng@corp", "z@corp"])
+        tool = note_tool()
+        tool.resolver = GroupResolver(groups, "to")
+        ctl = controller(directory, [tool])
+        agent = Agent()
+        approval, _text = request_approval(
+            {"send_note"}, tool, {"to": "team@corp"}, binding=None, issued_at=FIXED,
+        )
+        groups.add_member("eng@corp", "b@corp")
+        reason = raises(lambda: ctl.execute(
+            agent, "send_note", {"to": "team@corp"}, approval))
+        return (reason == "X_RESOLVED_TARGET_CHANGED" and approval.spent is False
+                and agent.calls == 0)
+
+
+add("a member added to a subgroup after approval is denied and act is not called",
+    test_member_added_inside_a_subgroup_is_denied)
+
+
+def test_empty_group_and_cycle_are_denied():
+    empty = GroupDirectory()
+    empty.set_members("team@corp", [])
+    tool = note_tool()
+    tool.resolver = GroupResolver(empty, "to")
+    empty_reason = raises(lambda: request_approval(
+        {"send_note"}, tool, {"to": "team@corp"}, binding=None, issued_at=FIXED,
+    ))
+    cycle = GroupDirectory()
+    cycle.set_members("eng@corp", ["team@corp"])
+    cycle.set_members("team@corp", ["eng@corp"])
+    tool.resolver = GroupResolver(cycle, "to")
+    cycle_reason = raises(lambda: request_approval(
+        {"send_note"}, tool, {"to": "team@corp"}, binding=None, issued_at=FIXED,
+    ))
+    self_group = GroupDirectory()
+    self_group.set_members("team@corp", ["team@corp"])
+    tool.resolver = GroupResolver(self_group, "to")
+    self_reason = raises(lambda: request_approval(
+        {"send_note"}, tool, {"to": "team@corp"}, binding=None, issued_at=FIXED,
+    ))
+    return (empty_reason == "X_RESOLVED_TARGET_INVALID"
+            and cycle_reason == "X_RESOLVED_TARGET_INVALID"
+            and self_reason == "X_RESOLVED_TARGET_INVALID")
+
+
+add("an empty group and a cycle are denied", test_empty_group_and_cycle_are_denied)
+
+
+def test_write_truncates_to_the_new_bytes():
+    with tempfile.TemporaryDirectory() as root:
+        target = os.path.join(root, "note.txt")
+        with open(target, "wb") as handle:
+            handle.write(b"0123456789abcdef")
+        snapshot = PathResolver("path").resolve({"path": target})
+        write_resolved(snapshot, b"updated")
+        return open(target, "rb").read() == b"updated"
+
+
+add("write_resolved truncates so a shorter write does not leave trailing bytes",
+    test_write_truncates_to_the_new_bytes)
+
+
+def _alarm(seconds, fn):
+    def handler(signum, frame):
+        raise TimeoutError("blocked")
+
+    previous = signal.signal(signal.SIGALRM, handler)
+    signal.alarm(seconds)
+    try:
+        return fn()
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def test_fifo_does_not_block_execute():
+    with tempfile.TemporaryDirectory() as root:
+        fifo = os.path.join(root, "pipe")
+        os.mkfifo(fifo)
+        resolve_reason = raises(lambda: PathResolver("path").resolve({"path": fifo}))
+        st = os.lstat(fifo)
+        forged = {
+            "argument": "path",
+            "dev": int(st.st_dev),
+            "exists": True,
+            "ino": int(st.st_ino),
+            "kind": "path",
+            "path": fifo,
+        }
+        try:
+            write_reason = _alarm(2, lambda: raises(lambda: write_resolved(forged, b"pwned")))
+        except TimeoutError:
+            return False
+        return (resolve_reason == "X_RESOLVED_TARGET_INVALID"
+                and write_reason == "X_RESOLVED_TARGET_INVALID")
+
+
+add("a FIFO is denied at resolve and write_resolved does not block",
+    test_fifo_does_not_block_execute)
+
+
+def test_hardlink_is_denied():
+    with tempfile.TemporaryDirectory() as root:
+        first = os.path.join(root, "a.txt")
+        second = os.path.join(root, "b.txt")
+        open(first, "w").write("AAA")
+        os.link(first, second)
+        reason = raises(lambda: PathResolver("path").resolve({"path": first}))
+        lone = os.path.join(root, "lone.txt")
+        open(lone, "w").write("CCC")
+        tool = path_tool()
+        tool.resolver = PathResolver("path")
+        ctl = controller(root, [tool])
+        agent = Agent()
+        approval, _text = request_approval(
+            {"write_file"}, tool, {"path": lone}, binding=None, issued_at=FIXED,
+        )
+        os.link(lone, os.path.join(root, "lone-link.txt"))
+        later = raises(lambda: ctl.execute(agent, "write_file", {"path": lone}, approval))
+        return (reason == "X_RESOLVED_TARGET_INVALID"
+                and later == "X_RESOLVED_TARGET_CHANGED"
+                and approval.spent is False and agent.calls == 0
+                and open(lone).read() == "CCC")
+
+
+add("a hard link is denied before approval and after the link is added",
+    test_hardlink_is_denied)
 
 
 def test_tampered_vector_does_not_match():

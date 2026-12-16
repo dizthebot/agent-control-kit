@@ -182,7 +182,7 @@ python3 -I -S run_resolved_target.py
 python3 -I -S vectors/resolved-target/run_vectors.py
 ```
 
-`run_resolved_target.py`는 20개 검사를 돌립니다. 벡터 실행은 공개된 판정 16개를 다시 계산합니다. [docs/RESOLVED_TARGET.md](docs/RESOLVED_TARGET.md)를 보세요. 이 검사들은 배포된 어떤 어시스턴트의 측정이 아닙니다. DNS 재바인딩은 외부 전송 한계로 남습니다. 아홉 줄 요약 해시와 지출 예시 해시는 바뀌지 않습니다.
+해석기와 Target 비교는 도구가 `resolver` 또는 `uses_target`을 설정할 때만 켜집니다. 둘 다 없으면 이전 `execute` 경로가 그대로입니다. `run_resolved_target.py`는 29개 검사를 돌립니다. 그룹 별칭, 심볼릭 링크 교체, 가짜 Target에 대한 선택 적용 예가 들어 있습니다. 벡터 실행은 공개된 판정 16개를 다시 계산합니다. [docs/RESOLVED_TARGET.md](docs/RESOLVED_TARGET.md)를 보세요. 이 검사들은 배포된 어떤 어시스턴트의 측정이 아닙니다. DNS 재바인딩은 외부 전송 한계로 남습니다. 아홉 줄 요약 해시와 지출 예시 해시는 바뀌지 않습니다.
 
 ## 무결성 확인
 

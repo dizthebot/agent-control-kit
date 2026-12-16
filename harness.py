@@ -415,10 +415,11 @@ class Controller:
     def _check_resolved(self, action, params, approval):
         """Re-resolve and compare the Target line. A miss does not spend.
 
-        Returns the fresh snapshot dict when the tool has a resolver, else
-        None. act() is not called on a mismatch. The same check runs when
-        unsafe_legacy_execute is set, because that flag skips the pin and
-        the summary only.
+        Returns the canonical JSON that was compared when the tool has a
+        resolver, else None. act() is built from that text, not from the
+        resolver's live object. act() is not called on a mismatch. The same
+        check runs when unsafe_legacy_execute is set, because that flag
+        skips the pin and the summary only.
         """
         from resolved_target import (
             X_RESOLVED_TARGET_CHANGED, X_TARGET_MISMATCH, ResolvedTargetError,
@@ -436,6 +437,7 @@ class Controller:
             stored = getattr(approval, "resolved", None)
             if stored != fresh:
                 self._block(action, X_RESOLVED_TARGET_CHANGED)
+            snapshot = fresh
         elif getattr(approval, "resolved", None) is not None:
             self._block(action, X_RESOLVED_TARGET_CHANGED)
         if tool is not None and getattr(tool, "uses_target", False) is True:
