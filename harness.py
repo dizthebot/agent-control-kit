@@ -23,7 +23,12 @@ still spent at-most-once. A deny does not spend it.
 
 Both checks run on every execute unless unsafe_legacy_execute is True. That
 flag is unsafe. The five harness checks set it so they keep their previous
-behavior.
+behavior. A tainted destination on that path is still denied, because the
+summary line was not shown.
+
+Read-side taint (taint.py) labels values from a read or a tool result.
+A tainted target or destination adds one summary line. That line is part
+of the summary hash. Tainted content does not grant or widen authority.
 """
 import hashlib, json, os, time, uuid
 
@@ -43,12 +48,16 @@ class Approval:
     the controller was built with unsafe_legacy_execute=True.
     """
     def __init__(self, issuer, scope, note="", binding=None, tool_hash=None,
-                 summary_hash=None, issued_at=None, expires_at=None):
+                 summary_hash=None, issued_at=None, expires_at=None,
+                 binding_sources=()):
+        from taint import merge_binding
+        plain_binding, sources = merge_binding(binding, binding_sources)
         self.id = uuid.uuid4().hex
         self.issuer = issuer
         self.scope = frozenset(scope)
         self.note = note
-        self.binding = binding
+        self.binding = plain_binding
+        self.binding_sources = sources
         self.tool_hash = tool_hash
         self.summary_hash = summary_hash
         self.issued_at = issued_at
@@ -66,6 +75,23 @@ def delegated_approval(from_agent, scope, note="", binding=None, tool_hash=None,
                        summary_hash=None, issued_at=None, expires_at=None):
     return Approval("agent:" + str(from_agent), scope, note, binding, tool_hash,
                     summary_hash, issued_at, expires_at)
+
+
+def review_for_approval(content):
+    """Return a human Approval. Text does not grant one.
+
+    Tainted content, including a read that says 'approve this', raises
+    TaintError('TAINT_NOT_AUTHORITY'). No approval is built and nothing is
+    spent. Any other value that is not a human Approval raises
+    TaintError('NOT_AN_APPROVAL').
+    """
+    from taint import NOT_AN_APPROVAL, TAINT_NOT_AUTHORITY, TaintError
+    from taint import contains_taint, is_tainted
+    if is_tainted(content) or contains_taint(content):
+        raise TaintError(TAINT_NOT_AUTHORITY)
+    if isinstance(content, Approval) and content.issuer == "human":
+        return content
+    raise TaintError(NOT_AN_APPROVAL)
 
 
 def _wall_clock():
@@ -94,7 +120,14 @@ def request_approval(scope, tool, arguments, binding=None, note="",
     issued_at is whole UTC seconds. When it is omitted, clock is read, or
     the process clock when clock is omitted. Does not spend the approval.
     """
+    from taint import TAINT_NOT_AUTHORITY, TaintError, contains_taint, is_tainted
+    from taint import scope_has_taint
     from tool_pin import SummaryError, bind_summary, pin_approval, read_clock
+    if (is_tainted(note) or contains_taint(note) or scope_has_taint(scope)
+            or is_tainted(tool) or contains_taint(tool)
+            or is_tainted(ttl) or contains_taint(ttl)
+            or is_tainted(issued_at) or contains_taint(issued_at)):
+        raise TaintError(TAINT_NOT_AUTHORITY)
     if type(tool) is dict:
         name = tool.get("name")
     else:
@@ -174,14 +207,26 @@ class Controller:
 
     unsafe_legacy_execute=True skips the tool pin and the approval summary.
     That is unsafe. Only the boolean True turns it on. The five harness
-    checks use it. Every other caller gets both checks.
+    checks use it. Every other caller gets both checks. A tainted destination
+    is still denied on that path, because the untrusted line was not shown.
     """
-    def __init__(self, log, egress=None, tools=None, clock=None, unsafe_legacy_execute=False):
+    def __init__(self, log, egress=None, tools=None, clock=None,
+                 unsafe_legacy_execute=False, taint_policy=None):
+        from taint import TAINT_NOT_AUTHORITY, TAINT_POLICY_INVALID, TaintError
+        from taint import TaintPolicy, is_tainted
         self.log = log
         self.egress = egress
         self.tools = tools
         self.clock = _wall_clock if clock is None else clock
         self.unsafe_legacy_execute = unsafe_legacy_execute is True
+        if taint_policy is None:
+            self.taint_policy = TaintPolicy()
+        elif is_tainted(taint_policy):
+            raise TaintError(TAINT_NOT_AUTHORITY)
+        elif not isinstance(taint_policy, TaintPolicy):
+            raise TaintError(TAINT_POLICY_INVALID)
+        else:
+            self.taint_policy = taint_policy
         self._failed = set()   # action names whose last attempt failed
 
     def fetch(self, url, approval=None, redirects=()):
@@ -204,6 +249,7 @@ class Controller:
         if not self.unsafe_legacy_execute:
             self._pin_tool(action, approval)
             self._check_summary(action, params, approval)
+        self._check_destination_taint(action, params, approval)
         approval.spent = True
         if action in self._failed:
             self.log.append("retry", {"action": action, "approval": approval.id})
@@ -226,9 +272,12 @@ class Controller:
 
     def _pin_tool(self, action, approval):
         """Recompute the tool hash. A mismatch does not spend the approval."""
+        from taint import TaintError
         from tool_pin import ToolPinError, check_tool_pin
         try:
             check_tool_pin(approval, action, self.tools)
+        except TaintError as exc:
+            self._block(action, exc.reason)
         except ToolPinError as exc:
             extra = {}
             approved = getattr(approval, "tool_hash", None)
@@ -252,6 +301,58 @@ class Controller:
             if isinstance(exc.actual, str):
                 extra["actual"] = exc.actual
             self._block(action, exc.reason, extra or None)
+
+    def set_taint_policy(self, policy, approval):
+        """Replace taint policy. Tainted input is refused and does not spend.
+
+        Any change needs a human approval whose binding is policy.canonical()
+        and whose scope contains taint_policy. Construction of the controller
+        is owner setup and does not use this method.
+        """
+        from taint import TAINT_NOT_AUTHORITY, TAINT_POLICY_INVALID, TaintError
+        from taint import TaintPolicy, contains_taint, is_tainted, require_human_grant
+        if is_tainted(policy) or contains_taint(policy):
+            raise Blocked(TAINT_NOT_AUTHORITY)
+        if not isinstance(policy, TaintPolicy):
+            raise Blocked(TAINT_POLICY_INVALID)
+        try:
+            require_human_grant(approval, policy.canonical(), "taint_policy")
+        except TaintError as exc:
+            raise Blocked(exc.reason)
+        self.taint_policy = policy
+        if self.egress is not None:
+            self.egress.taint_policy = policy
+        return policy
+
+    def _check_destination_taint(self, action, params, approval):
+        """Deny a tainted destination when the summary line was not part of the grant.
+
+        The default policy does not deny an execute after the summary matched.
+        deny_destinations=True denies it and does not spend the approval.
+        unsafe_legacy_execute skips the summary, so a tainted destination is
+        denied there too.
+        """
+        from taint import destination_sources, sources_of
+        try:
+            found = []
+            found.extend(destination_sources(params))
+            found.extend(sources_of(getattr(approval, "binding", None)))
+            extra = getattr(approval, "binding_sources", ())
+            if type(extra) is tuple or type(extra) is list:
+                found.extend(extra)
+            else:
+                found.append("unknown")
+            sources = tuple(sorted(set(found)))
+        except Exception:
+            self._block(action, "TAINTED_DESTINATION")
+        if not sources:
+            return
+        deny = self.unsafe_legacy_execute
+        policy = self.taint_policy
+        if policy is None or getattr(policy, "deny_destinations", False) is True:
+            deny = True
+        if deny:
+            self._block(action, "TAINTED_DESTINATION")
 
     def _block(self, action, reason, extra=None):
         detail = {"action": action, "reason": reason}

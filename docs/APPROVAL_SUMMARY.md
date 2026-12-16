@@ -46,13 +46,15 @@ Nine lines, each ended by `\n`. The hash is SHA-256 over those UTF-8 bytes.
 
 Argument values use the same walk as a tool-pin schema. A float, including `1.0`, is rejected. A tuple is not an array. A value 32 levels down is accepted. A value 33 levels down is rejected. Integers run from -9007199254740991 through 9007199254740991. The canonical UTF-8 of the argument object is at most 2048 bytes. 2048 bytes are accepted (AS-023, 2040 `x` characters). The next size is rejected (AS-R21, 2041 `x` characters).
 
+A tainted target or destination argument adds one line after Expires: `from untrusted source: <source>`. That line is part of the hash. The nine lines above are unchanged when nothing is tainted. The 62 vectors are untainted. The extra line is specified in [READ_TAINT.md](READ_TAINT.md).
+
 The rendered summary is at most 8192 bytes. AS-025 is 8191 bytes and is accepted: a 4096-character target and an `amount` of 1933 `m` characters. AS-R22 is the next `amount` length, 1934 `m` characters, and is rejected. A target of 4096 characters is accepted (AS-022). 4097 characters is rejected (AS-R20).
 
 A number stored under any key other than `amount` or `count` appears only in the Arguments line. The Amount and Count lines stay `(none)`.
 
 ## Expiry
 
-`execute` reads the clock after the summary hash matches. `now` greater than `expires_at` is `APPROVAL_EXPIRED`. `now` equal to `expires_at` is still inside the window. `now` equal to `issued_at` is inside the window. `now` one second before `issued_at` is also inside the window: the check does not require the clock to be at or after `issued_at`.
+`execute` reads the clock after the summary hash matches. `now` greater than `expires_at` is `APPROVAL_EXPIRED`. `now` equal to `expires_at` is still inside the window. `now` equal to `issued_at` is inside the window. `now` equal to `issued_at` minus 5 seconds is inside the window. `now` earlier than that is `APPROVAL_NOT_YET_VALID`. The tolerance is `ISSUED_CLOCK_TOLERANCE_SECONDS` in `tool_pin.py`. The approval is not spent.
 
 A missing `expires_at` is `APPROVAL_EXPIRY_MISSING`. The approval is not spent.
 
@@ -75,7 +77,7 @@ A deny at step 4 or step 5 leaves `spent` false. The same approval can still be 
 
 Only the boolean `True` sets `unsafe_legacy_execute`. Any other value leaves both checks on. The flag skips the pin and the summary. An approval with no tool hash, no summary hash, and no expiry is released. That is unsafe. The five harness checks set it so they keep their previous behavior. The 92 egress checks call `fetch` and `emit`. They do not call `execute`. The 41 human-approval vectors do not import this harness.
 
-`live_trial/harness.py` is a separate copy used by the trial scripts. It does not run these checks.
+`live_trial/harness.py` loads this repository's harness. The trial scripts do not keep a second `execute`. A legacy approval with no tool hash is denied on that path. In-scope trial calls use `request_approval`, so the pin, the summary, and the expiry run.
 
 A deny is appended to the same hash-chained `FailureLog`. The record has `action` and `reason`. On a summary mismatch it also has `summary_hash` (the approved digest) and `actual` (the digest just computed). The summary text and the arguments are not fields. One check uses the argument `note-9f3c-not-for-the-log` and asserts that string is absent from the log file.
 
@@ -85,6 +87,7 @@ A deny is appended to the same hash-chained `FailureLog`. The record has `action
 | `APPROVAL_SUMMARY_INVALID` | Missing summary hash, a value this profile cannot render, or the stored digest is not 64 lowercase hex characters. |
 | `APPROVAL_EXPIRY_MISSING` | `expires_at` is missing. |
 | `APPROVAL_EXPIRED` | The summary matches, and `now` is greater than `expires_at`. |
+| `APPROVAL_NOT_YET_VALID` | The summary matches, and `now` is earlier than `issued_at` by more than 5 seconds. |
 | `CLOCK_ERROR` | The clock raised, or it returned a value that is not a whole second in range. |
 | `TOOL_PIN_INVALID` | The approval has no usable tool hash. A legacy approval takes this path. |
 | `APPROVAL_ALREADY_USED` | This approval object was already spent. |
@@ -117,7 +120,7 @@ python3 -I -S vectors/approval-summary/build_vectors.py   # rewrites the JSON; t
 
 `run_vectors.py` prints `approval-summary vectors: 62/62` on a passing run.
 
-AS-003 matches AS-002 with argument keys in the other sequence. AS-010 does not match AS-009: the array sequence changed. AS-007 keeps the amount as the string `"2"`. AS-008 keeps `é` as UTF-8. AS-011 spells an empty argument object as `Arguments: (none)`. AS-018 keeps amount 0. AS-C01 accepts `now` equal to `expires_at`. AS-C02 denies `now` one second later. AS-C04 accepts `now` one second before `issued_at`. AS-C05 denies a missing expiry.
+AS-003 matches AS-002 with argument keys in the other sequence. AS-010 does not match AS-009: the array sequence changed. AS-007 keeps the amount as the string `"2"`. AS-008 keeps `é` as UTF-8. AS-011 spells an empty argument object as `Arguments: (none)`. AS-018 keeps amount 0. AS-C01 accepts `now` equal to `expires_at`. AS-C02 denies `now` one second later. AS-C04 accepts `now` one second before `issued_at`. That is inside the 5 second tolerance. A clock 6 seconds before `issued_at` is `APPROVAL_NOT_YET_VALID` (RT-K02 in the read-taint vectors). AS-C05 denies a missing expiry. The 62 vectors stay nine lines. A tainted target adds one line; that profile is `read-taint/1`.
 
 Another implementation can ignore this repository's code, render each accepted case, and compare `summary` and `sha256`. Rejected entries must be refused rather than hashed. Each check names `allow` or `deny` and, on a deny, the reason.
 
@@ -129,7 +132,7 @@ These are outside what a passing run of the 22 checks can show.
 
 2. **The tool line is a name plus a hash, not the description.** The description and the input schema stay in the tool hash, which is checked first. A person who reads the name and skips the hash line has still approved a text that contains the hash. The pin denies a different definition. The summary does not repeat the description.
 
-3. **Clock skew matters.** The comparison is this process's clock against `expires_at`. There is no second time source. If this clock is 60 seconds behind a wall clock, an approval is still accepted for 60 seconds after that wall clock passes the expiry. If this clock is ahead, a fresh approval is denied early. AS-C04 accepts a clock set one second before `issued_at`. The boundary that is denied is one second: `now == expires_at` is accepted, and `now == expires_at + 1` is denied.
+3. **Clock skew matters.** The comparison is this process's clock against `issued_at` and `expires_at`. There is no second time source. If this clock is 60 seconds behind a wall clock, an approval is still accepted for 60 seconds after that wall clock passes the expiry. If this clock is more than 5 seconds earlier than `issued_at`, a fresh approval is denied with `APPROVAL_NOT_YET_VALID`. If this clock is ahead of a wall clock, a fresh approval can be denied before that wall clock reaches the expiry. AS-C04 accepts a clock set one second before `issued_at`. `now` equal to `issued_at` minus 5 seconds is accepted. `now` one second earlier is denied. The expiry boundary is also one second: `now == expires_at` is accepted, and `now == expires_at + 1` is denied.
 
 4. **`Approve one call.` does not read a count argument.** The sentence is fixed. The Count line is the `count` argument, which can be absent. The one-use rule is `spent`, checked separately. One of the 22 checks expects a second use to be denied.
 
@@ -141,7 +144,7 @@ These are outside what a passing run of the 22 checks can show.
 
 8. **At-most-once is per approval object in this process.** A deny does not mark it spent. A second use of an approval that already ran is denied. This process does not share that bit with another process.
 
-9. **`unsafe_legacy_execute=True` skips the pin and the summary.** The five harness checks set it. A legacy approval with no tool hash runs. A mismatched summary runs. An expiry in the past runs. One of the 22 checks expects that. Leaving the flag at its default, `False`, denies a legacy approval. The trial scripts under `live_trial/` import `live_trial/harness.py`, not this controller.
+9. **`unsafe_legacy_execute=True` skips the pin and the summary.** The five harness checks set it. A legacy approval with no tool hash runs. A mismatched summary runs. An expiry in the past runs. One of the 22 checks expects that. Leaving the flag at its default, `False`, denies a legacy approval. The flag does not skip a tainted destination: the untrusted line was not shown, so that call is denied. The trial scripts under `live_trial/` load this controller through `live_trial/harness.py`.
 
 10. **The byte caps are part of the profile.** 8191 summary bytes are accepted and the next amount length in AS-R22 is rejected. 2048 argument bytes are accepted and 2041 `x` characters in AS-R21 are rejected. Depth 32 is accepted and depth 33 is rejected. A target of 4096 characters is accepted and 4097 is rejected.
 

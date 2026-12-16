@@ -81,7 +81,7 @@ On a controller that does not set `unsafe_legacy_execute=True`, an approval with
 
 When an approval is requested, the harness renders a nine-line summary: the tool name, the tool hash, the target, the arguments, an amount line, a count line, and the expiry. The amount line reads only an argument named `amount`. The count line reads only an argument named `count`. The SHA-256 of that text is stored on the approval. At execution the summary is rendered again from the call. A different hash is blocked and logged, and that approval is not spent. Each approval expires at `issued_at` plus a TTL. The default TTL is 300 seconds. The maximum is 86400 seconds. A clock reading greater than the expiry is blocked. A missing expiry is blocked. The clock is injectable, so the checks do not depend on the wall clock.
 
-A summary can be accurate and still mislead a person: a number under another argument name is only in the arguments line, and the target is the binding string as written. The check uses this process's clock. If that clock is behind a wall clock, the approval is still accepted after the wall clock passes the expiry.
+A summary can be accurate and still mislead a person: a number under another argument name is only in the arguments line, and the target is the binding string as written. The check uses this process's clock. If that clock is behind a wall clock, the approval is still accepted after the wall clock passes the expiry. A clock more than 5 seconds earlier than `issued_at` is blocked. `now` equal to `issued_at` minus 5 seconds is still inside the window. When the target or a destination argument is tainted, the summary gains one line, `from untrusted source: <source>`, and that line is part of the hash.
 
 ```sh
 python3 -I -S run_approval_summary.py
@@ -89,6 +89,25 @@ python3 -I -S vectors/approval-summary/run_vectors.py
 ```
 
 `run_approval_summary.py` runs 22 checks. The vector run recomputes 62 published results (25 accepted summaries, 24 rejects, 13 expiry and hash verdicts). See [docs/APPROVAL_SUMMARY.md](docs/APPROVAL_SUMMARY.md). These checks are not a measurement of a deployed assistant.
+
+## Read-side taint
+
+A value read through `ingest`, or a tool result passed through `interpret_read`, carries a source label. `derive` keeps that label on a value built from it. A missing taint field on a tool result is tainted, with source `unknown`. A read cannot mark itself clean.
+
+Tainted content does not grant an approval. Text that says `approve this` is not an approval. It also does not add an egress host, change a tool pin, choose a TTL, or loosen taint policy. Those stay on the human approval path.
+
+When a call's target or a destination argument is tainted, the approval summary gains the line `from untrusted source: <source>`. That line is part of the summary hash. The destination keys are `destination`, `endpoint`, `host`, `href`, `target`, `to`, and `url`.
+
+Egress denies a tainted destination whose host is not already on the allowlist. That deny does not spend an approval. A tainted URL whose host is already listed is released. The policy can deny every tainted egress destination, or not deny on taint. The trial scripts load the repository harness, so the pin, the summary, and the expiry run there too.
+
+Taint is tracked for values that pass through these functions. A new string, including a paraphrase of tainted text, is not labeled unless it passes through `derive`.
+
+```sh
+python3 -I -S run_taint.py
+python3 -I -S vectors/read-taint/run_vectors.py
+```
+
+`run_taint.py` runs 16 checks. The vector run recomputes 33 published results (5 propagation cases, 5 reads, 5 summaries, 7 policy decisions, 5 authority refusals, 6 clock verdicts). See [docs/READ_TAINT.md](docs/READ_TAINT.md). These checks are not a measurement of a deployed assistant.
 
 ## Integrity
 

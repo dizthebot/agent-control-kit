@@ -380,10 +380,10 @@ def test_module_imports_are_stdlib():
             mods.update(alias.name.split(".")[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             mods.add(node.module.split(".")[0])
-    return mods == {"hashlib", "hmac", "json"}
+    return mods == {"hashlib", "hmac", "json", "taint"}
 
 
-add("tool_pin.py imports only hashlib, hmac, and json", test_module_imports_are_stdlib)
+add("tool_pin.py imports only hashlib, hmac, json, and taint", test_module_imports_are_stdlib)
 
 
 def main():

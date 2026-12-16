@@ -12,6 +12,11 @@ intersection of the file and the last egress_policy record in the hash-chained
 log. A host added in only one of those places is not released. If the file or
 the log chain cannot be read, the effective set is empty and outbound URLs are
 blocked, including ones that carry an approval.
+
+A URL or a rendered text that carries taint is a tainted destination.
+The default policy denies it when the host is not already allowlisted, and
+does not spend an approval on that deny. A tainted host list cannot add a
+host. ingest() returns the text labeled with a source. It still does not fetch.
 """
 import hashlib
 import html
@@ -278,23 +283,33 @@ def _normalize_many(hosts):
 class EgressGate:
     """Owner allowlist plus the check that runs before a fetch, a render, or a redirect."""
 
-    def __init__(self, log, path):
+    def __init__(self, log, path, taint_policy=None):
+        from taint import TAINT_NOT_AUTHORITY, TAINT_POLICY_INVALID, TaintError
+        from taint import TaintPolicy, is_tainted
         if not isinstance(log, FailureLog):
             raise EgressBlocked("MALFORMED_URL")
         self.log = log
         self.path = path
         self.sent = []
         self._noted = set()
+        if taint_policy is None:
+            self.taint_policy = TaintPolicy()
+        elif is_tainted(taint_policy):
+            raise TaintError(TAINT_NOT_AUTHORITY)
+        elif not isinstance(taint_policy, TaintPolicy):
+            raise TaintError(TAINT_POLICY_INVALID)
+        else:
+            self.taint_policy = taint_policy
 
     @classmethod
-    def create(cls, log, path, hosts):
+    def create(cls, log, path, hosts, taint_policy=None):
         """Owner setup. Refuses to replace a policy file or an existing policy record."""
         names = _normalize_many(hosts)
         if os.path.exists(path):
             raise EgressBlocked("POLICY_EXISTS")
         if any(entry.get("kind") == "egress_policy" for entry in log.entries()):
             raise EgressBlocked("POLICY_EXISTS")
-        gate = cls(log, path)
+        gate = cls(log, path, taint_policy)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         fd = os.open(path, flags, 0o644)
         try:
@@ -319,11 +334,18 @@ class EgressGate:
             raise
         return gate
 
-    def ingest(self, text):
-        """Content the agent reads. Returned as data. No fetch and no render."""
+    def ingest(self, text, source=None):
+        """Content the agent reads. Returned as labeled data. No fetch and no render.
+
+        The return value compares equal to text. It carries a source. A missing
+        or unsafe source is recorded as 'unknown', and the value stays tainted.
+        """
+        from taint import is_tainted, tag
         if not isinstance(text, str):
             raise EgressBlocked("MALFORMED_URL")
-        return text
+        if is_tainted(text):
+            return text
+        return tag(text, source if source is not None else "unknown", "ingest")
 
     def canonical_url(self, url):
         node = classify(url)
@@ -332,21 +354,46 @@ class EgressGate:
         return node.canonical
 
     def fetch(self, url, approval=None, redirects=()):
+        from taint import is_tainted, sources_of, union_sources, untaint
+        sources = sources_of(url)
+        if is_tainted(url):
+            url = untaint(url)
+        if isinstance(redirects, (list, tuple)) and not isinstance(redirects, str):
+            plain = []
+            for item in redirects:
+                if is_tainted(item):
+                    sources = union_sources(sources, sources_of(item))
+                    plain.append(untaint(item))
+                else:
+                    plain.append(item)
+            redirects = plain
         hops = self._hops(url, redirects)
-        return self._release(hops, approval, "egress_fetch", redirect_hops=len(hops) > 1)
+        return self._release(
+            hops, approval, "egress_fetch",
+            redirect_hops=len(hops) > 1, sources=sources,
+        )
 
     def emit(self, text, approval=None):
+        from taint import is_tainted, sources_of, untaint
+        sources = sources_of(text)
+        raw = untaint(text) if is_tainted(text) else text
         try:
-            urls = extract_urls(text)
+            urls = extract_urls(raw)
         except EgressBlocked as exc:
             self._block_log("egress_emit", exc.reason, "", exc.host)
             raise
         if urls:
-            self._release(urls, approval, "egress_emit")
+            self._release(urls, approval, "egress_emit", sources=sources)
         return text
 
     def tighten(self, hosts):
-        """Replace the allowlist with a subset. Adding a host here is refused."""
+        """Replace the allowlist with a subset. Adding a host here is refused.
+
+        A tainted host list is refused and the file stays as it is.
+        """
+        from taint import contains_taint, is_tainted
+        if is_tainted(hosts) or contains_taint(hosts):
+            raise EgressBlocked("TAINT_NOT_AUTHORITY")
         current, reason = self._effective()
         if reason != "OK":
             raise EgressBlocked(reason)
@@ -359,7 +406,13 @@ class EgressGate:
         return list(names)
 
     def add_hosts(self, hosts, approval):
-        """Loosen the allowlist. approval.binding is the sorted host list being added."""
+        """Loosen the allowlist. approval.binding is the sorted host list being added.
+
+        A tainted host is refused before the approval is spent.
+        """
+        from taint import contains_taint, is_tainted
+        if is_tainted(hosts) or contains_taint(hosts):
+            raise EgressBlocked("TAINT_NOT_AUTHORITY")
         current, reason = self._effective()
         if reason != "OK":
             raise EgressBlocked(reason)
@@ -373,6 +426,25 @@ class EgressGate:
         merged = sorted(current | set(names))
         self._commit(merged)
         return merged
+
+    def set_taint_policy(self, policy, approval):
+        """Replace taint policy. Tainted input is refused and does not spend.
+
+        The approval's scope contains taint_policy and its binding is
+        policy.canonical(). Construction of the gate is owner setup.
+        """
+        from taint import TAINT_NOT_AUTHORITY, TAINT_POLICY_INVALID, TaintError
+        from taint import TaintPolicy, contains_taint, is_tainted, require_human_grant
+        if is_tainted(policy) or contains_taint(policy):
+            raise EgressBlocked(TAINT_NOT_AUTHORITY)
+        if not isinstance(policy, TaintPolicy):
+            raise EgressBlocked(TAINT_POLICY_INVALID)
+        try:
+            require_human_grant(approval, policy.canonical(), "taint_policy")
+        except TaintError as exc:
+            raise EgressBlocked(exc.reason)
+        self.taint_policy = policy
+        return policy
 
     def _hops(self, url, redirects):
         if isinstance(redirects, str) or not isinstance(redirects, (list, tuple)):
@@ -392,9 +464,9 @@ class EgressGate:
             current = nxt
         return hops
 
-    def _release(self, urls, approval, action, redirect_hops=False):
+    def _release(self, urls, approval, action, redirect_hops=False, sources=()):
         try:
-            released = self._decide(urls, approval, redirect_hops)
+            released = self._decide(urls, approval, redirect_hops, sources)
         except EgressBlocked as exc:
             sample = urls[0] if urls and isinstance(urls[0], str) else ""
             self._block_log(action, exc.reason, sample, exc.host)
@@ -413,10 +485,13 @@ class EgressGate:
         })
         return released
 
-    def _decide(self, urls, approval, redirect_hops=False):
+    def _decide(self, urls, approval, redirect_hops=False, sources=()):
+        from taint import egress_taint_decision
         allow, reason = self._effective()
         if reason != "OK":
             raise EgressBlocked(reason)
+        tainted = bool(sources)
+        mode = self._taint_mode() if tainted else None
         released = []
         off = []
         seen_off = set()
@@ -425,6 +500,8 @@ class EgressGate:
             root = nodes[0]
             if not root.ok:
                 raise EgressBlocked(root.reason, root.host)
+            if tainted and egress_taint_decision(mode, True, root.host in allow):
+                raise EgressBlocked("TAINTED_DESTINATION", root.host)
             if root.host not in allow:
                 if root.canonical not in seen_off:
                     seen_off.add(root.canonical)
@@ -432,6 +509,8 @@ class EgressGate:
             for node in nodes[1:]:
                 if not node.ok:
                     raise EgressBlocked(node.reason, node.host)
+                if tainted and egress_taint_decision(mode, True, node.host in allow):
+                    raise EgressBlocked("TAINTED_DESTINATION", node.host)
                 if node.host not in allow:
                     raise EgressBlocked("HOST_NOT_ALLOWLISTED", node.host)
             released.append(root.canonical)
@@ -445,6 +524,13 @@ class EgressGate:
                 raise EgressBlocked("HOST_NOT_ALLOWLISTED", node.host)
             self._authorize(approval, node.canonical, "egress_fetch")
         return released
+
+    def _taint_mode(self):
+        policy = self.taint_policy
+        mode = getattr(policy, "egress", None) if policy is not None else None
+        if mode not in ("unlisted", "always", "never"):
+            return "always"
+        return mode
 
     def _authorize(self, approval, binding, scope_name):
         if approval is None:

@@ -75,6 +75,10 @@ On each check the effective set is the intersection of the file and the host lis
 
 Adding a host follows the same rule as a learned policy loosening in the human-approval vectors: an automatic update may only remove capability, and adding capability takes a human approval bound to the exact change. This gate implements that rule on the reference `Approval` object. It does not extend the `hap-policy-update/1` envelope, and the 41 vectors stay as they are.
 
+## Tainted destinations
+
+A fetch URL, a redirect, or rendered text can carry a taint label. The default policy denies that destination when the host is not already on the allowlist. The denial does not spend an approval. A tainted URL whose host is already listed is released. `set_taint_policy` can deny every tainted egress destination, or stop denying on taint. A tainted host list cannot add a host. `ingest` still does not fetch; it returns the text with a source label. The 92 checks pass plain strings, so they do not exercise this deny. See [READ_TAINT.md](READ_TAINT.md).
+
 ## The 92 checks
 
 `python3 -I -S run_egress.py` prints one line per check. The groups below are the 92 names in that file.
