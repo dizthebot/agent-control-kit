@@ -1161,6 +1161,94 @@ def test_copying_an_operator_mark_drops_the_mark():
 add("copying an operator mark drops the mark", test_copying_an_operator_mark_drops_the_mark)
 
 
+def test_plural_and_list_destination_words_are_denied():
+    session = Session(policy=TaintPolicy(deny_destinations=True))
+    try:
+        ts = TaintSession()
+        binding = operator_input("https://notes.example/write", ts)
+        read = interpret_read(READ, session=ts)
+        lost = str(read)
+        keys = (
+            "urls", "hosts", "webhooks", "endpoints", "channels", "uris",
+            "links", "bccs", "ccList", "emailList", "recipientIds", "ccAddrs",
+            "sendToList", "to2", "replyTo1", "hostName", "URLValue",
+        )
+        for key in keys:
+            arguments = {"name": "a", key: lost}
+            approval, text = session.approve(
+                arguments=arguments, binding=binding, session=ts)
+            reason = raises(lambda arguments=arguments, approval=approval: session.ctl.execute(
+                session.agent, "write_note", arguments, approval, session=ts))
+            if reason != "TAINTED_DESTINATION" or approval.spent is not False or LINE not in text:
+                return False
+        return session.agent.calls == 0 and len(keys) == 17
+    finally:
+        session.close()
+
+
+add("plural, list, and numbered destination words are denied", test_plural_and_list_destination_words_are_denied)
+
+
+def test_ordinary_words_are_not_destinations():
+    session = Session(policy=TaintPolicy(deny_destinations=True))
+    try:
+        ts = TaintSession()
+        binding = operator_input("https://notes.example/write", ts)
+        read = interpret_read(READ, session=ts)
+        lost = str(read)
+        arguments = {"name": "a"}
+        for key in (
+            "title", "protocol", "autoReply", "content", "body", "subject",
+            "message", "query", "password", "passport", "manifest", "toast",
+            "tomato", "priority", "category", "photo", "proto", "auto",
+            "crypto", "potato", "ghost", "succ", "tokens", "history", "notes",
+            "modest", "curl", "microphone", "headphone", "blink",
+        ):
+            arguments[key] = lost
+        approval, text = session.approve(arguments=arguments, binding=binding, session=ts)
+        ran = session.ctl.execute(
+            session.agent, "write_note", arguments, approval, session=ts)
+        return (ran is not None and approval.spent is True
+                and "from untrusted source:" not in text
+                and session.agent.calls == 1)
+    finally:
+        session.close()
+
+
+add("ordinary words are not treated as destinations", test_ordinary_words_are_not_destinations)
+
+
+def test_unhandled_schema_keywords_reject_x_destination():
+    shapes = (
+        {"not": {"type": "object", "properties": {"note": {"type": "string", "x-destination": True}}}},
+        {"if": {"type": "object"}, "then": {"type": "object", "properties": {"note": {"x-destination": True}}}},
+        {"contains": {"type": "string", "x-destination": True}},
+        {"dependentSchemas": {"name": {"type": "object", "properties": {"note": {"x-destination": True}}}}},
+        {"unevaluatedProperties": {"type": "string", "x-destination": True}},
+        {"propertyNames": {"type": "string", "x-destination": True}},
+        {"type": "object", "x-destination": True, "properties": {"name": {"type": "string"}}},
+        {"components": {"schemas": {"Body": {"type": "string", "x-destination": True}}},
+         "properties": {"name": {"type": "string"}, "note": {"$ref": "#/components/schemas/Body"}}},
+    )
+    for schema in shapes:
+        tool = _schema_tool(schema)
+        opened = Session(tool=tool)
+        try:
+            reason = raises(lambda tool=tool: request_approval(
+                {"write_note"}, tool, {"name": "a"},
+                binding="https://notes.example/write",
+                issued_at=FIXED, clock=opened.clock,
+            ))
+            if reason != "X_DESTINATION_UNSUPPORTED":
+                return False
+        finally:
+            opened.close()
+    return len(shapes) == 8
+
+
+add("x-destination under an unhandled keyword is rejected", test_unhandled_schema_keywords_reject_x_destination)
+
+
 def test_executor_worker_read_is_denied():
     ts = TaintSession()
     binding = operator_input("https://notes.example/desk", ts)

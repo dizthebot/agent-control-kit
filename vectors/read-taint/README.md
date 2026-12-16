@@ -23,7 +23,7 @@ sha256sum -c SHA256SUMS.txt
 
 A passing runner prints `read-taint vectors: 77/77` and `RESULT=PASS`. `build_vectors.py` rewrites `read_taint_vectors.json`. The new file should be byte-identical to the committed one.
 
-`run_taint.py` at the repository root is the 40 behavioral checks. These vectors are the compatibility set. They do not show that a deployed assistant is safe.
+`run_taint.py` at the repository root is the 43 behavioral checks. These vectors are the compatibility set. They do not show that a deployed assistant is safe.
 
 ## What a match means
 

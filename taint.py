@@ -1063,6 +1063,12 @@ def _destination_words(text):
                 words.append("".join(buf).casefold())
                 buf = []
             continue
+        if (buf and ch.islower() and len(buf) >= 2
+                and buf[-1].isupper() and buf[-2].isupper()):
+            last = buf.pop()
+            words.append("".join(buf).casefold())
+            buf = [last, ch]
+            continue
         if buf and ch.isupper() and buf[-1].islower():
             words.append("".join(buf).casefold())
             buf = [ch]
@@ -1111,13 +1117,65 @@ def _has_non_ascii(text):
     return False
 
 
-def _flat_is_destination(flat):
-    if not flat:
+_ROLE_PREFIXES = frozenset(("callback", "webhook", "reply", "send", "mail"))
+_PEEL_TOKENS = ("addrs", "ids", "list")
+
+
+def _peel_word(word):
+    """Forms of one word after dropping a trailing plural, list, ids, addrs, or digits."""
+    forms = []
+    current = word
+    seen = set()
+    while current and current not in seen:
+        seen.add(current)
+        forms.append(current)
+        nxt = None
+        for token in _PEEL_TOKENS:
+            if current == token:
+                nxt = ""
+                break
+            if current.endswith(token) and len(current) > len(token):
+                nxt = current[:-len(token)]
+                break
+        if nxt is None:
+            stripped = current.rstrip("0123456789")
+            if stripped != current:
+                nxt = stripped
+        if nxt is None and len(current) > 2 and current.endswith("s") and not current.endswith("ss"):
+            nxt = current[:-1]
+        if nxt is None or nxt == current:
+            break
+        current = nxt
+    return forms
+
+
+def _word_is_role(word):
+    for form in _peel_word(word):
+        if not form:
+            continue
+        if form in _SHORT_DESTINATION_WORDS or form in _NORMALIZED_DESTINATION_KEYS:
+            return True
+        for suffix in _LONG_DESTINATION_SUFFIXES:
+            if form == suffix:
+                return True
+    return False
+
+
+def _long_suffix_at_boundary(flat, words):
+    """A long role matches only on a word boundary, or after a known role word."""
+    if not flat or not words:
         return False
-    if flat in _NORMALIZED_DESTINATION_KEYS:
-        return True
+    starts = set()
+    index = 0
+    for word in words:
+        starts.add(index)
+        index += len(word)
     for suffix in _LONG_DESTINATION_SUFFIXES:
-        if flat.endswith(suffix):
+        if len(suffix) > len(flat) or not flat.endswith(suffix):
+            continue
+        start = len(flat) - len(suffix)
+        remainder = flat[:start]
+        if start in starts or remainder in _ROLE_PREFIXES:
             return True
     return False
 
@@ -1125,12 +1183,13 @@ def _flat_is_destination(flat):
 def is_destination_name(key, session=None):
     """True when the key names a destination.
 
-    The check is NFKC, casefold, then letters and digits. A long role such
-    as url or email may be a suffix. to, cc, bcc, and host match only as
-    the whole last word, so photo and ghost do not. While a session is
-    tainted, a key that still contains a non-ASCII character is a
-    destination. name is not. This match is a heuristic. x-destination is
-    the exact mechanism.
+    NFKC, then casefold, then letters and digits. A long role matches at a
+    word boundary or after callback, webhook, reply, send, or mail. to, cc,
+    bcc, and host match as a whole word. A trailing plural s, list, ids,
+    addrs, or digits is removed from the last word first. host also matches
+    as the whole first word. While a session is tainted, a key that still
+    contains a non-ASCII character is a destination. name is not. The match
+    is a heuristic. x-destination is the exact mechanism.
     """
     text = _key_text(key)
     if text is None:
@@ -1140,10 +1199,22 @@ def is_destination_name(key, session=None):
             and _has_non_ascii(nfkc.casefold())):
         return True
     words = _destination_words(text)
-    flat = "".join(words)
-    if _flat_is_destination(flat):
+    if not words:
+        return False
+    if "host" in _peel_word(words[0]):
         return True
-    if words and words[-1] in _SHORT_DESTINATION_WORDS:
+    effective = list(words)
+    peeled = _peel_word(effective[-1])
+    stems = [form for form in peeled if form and form not in _PEEL_TOKENS]
+    if not stems:
+        effective = effective[:-1]
+    else:
+        effective = effective[:-1] + stems
+    for word in effective:
+        if _word_is_role(word):
+            return True
+    flat = "".join(words)
+    if _long_suffix_at_boundary(flat, words):
         return True
     return False
 
@@ -1172,80 +1243,59 @@ def _destination_paths(schema):
 
     A path is a tuple of normalized property names. '*' is one array item.
     anyOf and oneOf contribute the paths of each branch. A non-boolean
-    flag raises X_DESTINATION_INVALID.
+    flag raises X_DESTINATION_INVALID. A true flag on a node this collector
+    does not record raises X_DESTINATION_UNSUPPORTED.
     """
     found = set()
+    recorded = set()
     if schema is None:
         return frozenset()
-    _collect_destination_paths(schema, (), found, 0)
+    _collect_destination_paths(schema, (), found, recorded, 0)
+    _audit_destination_flags(schema, recorded, 0)
     return frozenset(found)
 
 
-def _bury_unhandled(node, depth):
-    """Any true flag under an unhandled keyword is refused, not ignored."""
+def _audit_destination_flags(node, recorded, depth):
+    """Every true flag must be a path this collector recorded."""
     if depth > DEPTH_LIMIT:
         raise TaintError(X_DESTINATION_INVALID)
     if type(node) is dict:
-        if _flag_value(node) is True:
+        if _flag_value(node) is True and id(node) not in recorded:
             raise TaintError(X_DESTINATION_UNSUPPORTED)
         for value in node.values():
-            _bury_unhandled(value, depth + 1)
+            _audit_destination_flags(value, recorded, depth + 1)
         return
     if type(node) is list:
         for item in node:
-            _bury_unhandled(item, depth + 1)
+            _audit_destination_flags(item, recorded, depth + 1)
 
 
-def _reject_unhandled_flags(schema, depth):
-    """x-destination true in a position this checker cannot name."""
-    if type(schema) is not dict:
-        return
-    if "$ref" in schema and _flag_value(schema) is True:
-        raise TaintError(X_DESTINATION_UNSUPPORTED)
-    for key in ("allOf", "prefixItems"):
-        branches = schema.get(key)
-        if type(branches) is list:
-            _bury_unhandled(branches, depth + 1)
-    items = schema.get("items")
-    if type(items) is list:
-        _bury_unhandled(items, depth + 1)
-    additional = schema.get("additionalProperties")
-    if type(additional) is dict:
-        _bury_unhandled(additional, depth + 1)
-    patterns = schema.get("patternProperties")
-    if type(patterns) is dict:
-        _bury_unhandled(patterns, depth + 1)
-    for defs_key in ("$defs", "definitions"):
-        defs = schema.get(defs_key)
-        if type(defs) is dict:
-            _bury_unhandled(defs, depth + 1)
-
-
-def _collect_destination_paths(schema, prefix, found, depth):
+def _collect_destination_paths(schema, prefix, found, recorded, depth):
     if depth > DEPTH_LIMIT:
         raise TaintError(X_DESTINATION_INVALID)
     if type(schema) is not dict:
         return
-    if _flag_value(schema) is True:
+    # The root object and a $ref are not paths the value walk can name.
+    if _flag_value(schema) is True and prefix != () and "$ref" not in schema:
         found.add(prefix)
-    _reject_unhandled_flags(schema, depth)
+        recorded.add(id(schema))
     props = schema.get("properties")
     if type(props) is dict:
         for name, spec in props.items():
             norm = normalize_argument_key(name)
             if norm is None or type(spec) is not dict:
                 continue
-            _collect_destination_paths(spec, prefix + (norm,), found, depth + 1)
+            _collect_destination_paths(spec, prefix + (norm,), found, recorded, depth + 1)
     items = schema.get("items")
     if type(items) is dict:
-        _collect_destination_paths(items, prefix + ("*",), found, depth + 1)
+        _collect_destination_paths(items, prefix + ("*",), found, recorded, depth + 1)
     for combiner in ("anyOf", "oneOf"):
         branches = schema.get(combiner)
         if type(branches) is not list:
             continue
         for branch in branches:
             if type(branch) is dict:
-                _collect_destination_paths(branch, prefix, found, depth + 1)
+                _collect_destination_paths(branch, prefix, found, recorded, depth + 1)
 
 
 def schema_destination_keys(schema):
