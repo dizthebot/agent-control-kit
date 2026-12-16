@@ -23,8 +23,9 @@ from spend import (
     GENESIS, MAX_SAFE_INT, SPEND_AMOUNT_INVALID, SPEND_CAP_EXCEEDED,
     SPEND_CLOCK_REGRESSION, SPEND_CURRENCY_LOCKED, SPEND_CURRENCY_MISMATCH,
     SPEND_CURRENCY_MISSING, SPEND_LEDGER_BROKEN, SPEND_LEDGER_IS_APPEND_ONLY,
-    SPEND_POLICY_INVALID, SPEND_WINDOW_RESET_DENIED, SpendError, SpendLedger,
-    SpendPolicy, _digest, assess_spend,
+    SPEND_POLICY_INVALID, SPEND_POLICY_MISSING, SPEND_UNIT_MISMATCH,
+    SPEND_WINDOW_RESET_DENIED, SpendError, SpendLedger, SpendPolicy, _digest,
+    assess_spend, bound_spend, parse_spend,
 )
 from tool_pin import Tool, ToolRegistry, render_summary, summary_digest
 from taint import TaintError, tag
@@ -1000,6 +1001,192 @@ def test_missing_ledger():
 
 
 add("a spending call with no ledger is denied and not spent", test_missing_ledger)
+
+
+def _other_controller(session, name, policy=None, ledger=True, unsafe=False):
+    log = FailureLog(os.path.join(session._tmp.name, name + ".log"))
+    book = None
+    if ledger:
+        book = SpendLedger(os.path.join(session._tmp.name, name + "-spend.log"))
+    ctl = Controller(
+        log, tools=session.registry, clock=session.clock,
+        spend_policy=policy, spend_ledger=book,
+        unsafe_legacy_execute=unsafe,
+    )
+    return ctl, book
+
+
+def test_second_controller_without_policy():
+    session = Session(per=1500, window=5000, total=20000)
+    try:
+        approval, text = session.approve(1500)
+        arguments = {"amount": 1500, "currency": "CREDITS"}
+        verified = raises(lambda: bound_spend(approval, arguments, None))
+        declared = raises(lambda: parse_spend(arguments, None))
+        bare, _book = _other_controller(session, "bare", policy=None, ledger=False)
+        reason = raises(lambda: bare.execute(
+            session.agent, "buy_credit", arguments, approval,
+        ))
+        ledger_only, book = _other_controller(session, "ledger-only", policy=None)
+        reason_ledger = raises(lambda: ledger_only.execute(
+            session.agent, "buy_credit", arguments, approval,
+        ))
+        denied = (verified == SPEND_POLICY_MISSING
+                  and declared == SPEND_POLICY_MISSING
+                  and reason == SPEND_POLICY_MISSING
+                  and reason_ledger == SPEND_POLICY_MISSING
+                  and approval.spent is False
+                  and session.agent.calls == 0
+                  and book.committed_count() == 0
+                  and session.ledger.committed_count() == 0
+                  and summary_digest(text).startswith("e8415479")
+                  and "Spend: 1500 CREDITS" in text)
+        ran = session.execute(approval, 1500)
+        return (denied and ran is not None and approval.spent is True
+                and session.agent.calls == 1
+                and session.ledger.committed_count() == 1)
+    finally:
+        session.close()
+
+
+add("a second controller with no spend policy denies a bound spend and does not spend it",
+    test_second_controller_without_policy)
+
+
+def test_unit_mismatch():
+    session = Session(per=100, window=1000, total=5000)
+    try:
+        approval, _text = session.approve(40)
+        wide = SpendPolicy(
+            "UNITS", 100000, 100000, 100000,
+            window_seconds=86400, tools=["buy_credit"],
+        )
+        named, named_book = _other_controller(session, "units", policy=wide)
+        rewritten = raises(lambda: named.execute(
+            session.agent, "buy_credit",
+            {"amount": 40, "currency": "UNITS"}, approval,
+        ))
+        kept = raises(lambda: named.execute(
+            session.agent, "buy_credit",
+            {"amount": 40, "currency": "CREDITS"}, approval,
+        ))
+        unnamed_policy = SpendPolicy(
+            "UNITS", 100000, 100000, 100000,
+            window_seconds=86400, tools=["other_tool"],
+        )
+        unnamed, unnamed_book = _other_controller(
+            session, "units-unnamed", policy=unnamed_policy,
+        )
+        skipped = raises(lambda: unnamed.execute(
+            session.agent, "buy_credit",
+            {"amount": 40, "currency": "CREDITS"}, approval,
+        ))
+        denied = (rewritten == SPEND_UNIT_MISMATCH
+                  and kept == SPEND_UNIT_MISMATCH
+                  and skipped == SPEND_UNIT_MISMATCH
+                  and approval.spent is False
+                  and session.agent.calls == 0
+                  and named_book.committed_count() == 0
+                  and unnamed_book.committed_count() == 0
+                  and session.ledger.committed_count() == 0)
+        ran = session.execute(approval, 40)
+        return (denied and ran is not None and approval.spent is True
+                and session.ledger.committed_count() == 1
+                and session.agent.calls == 1)
+    finally:
+        session.close()
+
+
+add("a different unit is denied and the amounts are not compared", test_unit_mismatch)
+
+
+def test_no_spend_without_policy():
+    session = Session()
+    try:
+        approval, text = request_approval(
+            {"write_note"}, session.note, {"name": "a"},
+            binding="https://notes.example/write",
+            issued_at=FIXED, clock=session.clock,
+        )
+        bare, _book = _other_controller(session, "plain", policy=None, ledger=False)
+        ran = bare.execute(session.agent, "write_note", {"name": "a"}, approval)
+        priced_args = {"name": "b", "amount": 2, "currency": "CREDITS"}
+        priced, priced_text = request_approval(
+            {"write_note"}, session.note, priced_args,
+            binding="https://notes.example/write",
+            issued_at=FIXED, clock=session.clock,
+        )
+        ran_priced = bare.execute(
+            session.agent, "write_note", priced_args, priced,
+        )
+        nine = render_summary(
+            "write_note",
+            "4944898988fd45b31aa5d3fc33d5382e328aed2806e0264f8cda5877fa45231a",
+            "https://notes.example/write",
+            {"name": "a"},
+            FIXED,
+            FIXED + 300,
+        )
+        return (ran is not None and approval.spent is True
+                and ran_priced is not None and priced.spent is True
+                and "Spend:" not in text and "Spend:" not in priced_text
+                and "Amount: 2" in priced_text
+                and summary_digest(nine) == NINE_LINE
+                and session.ledger.committed_count() == 0
+                and bare.spend_policy is None
+                and session.agent.calls == 2)
+    finally:
+        session.close()
+
+
+add("an approval with no spend line still runs when no spend policy is configured",
+    test_no_spend_without_policy)
+
+
+def test_legacy_does_not_skip_missing_policy():
+    session = Session()
+    try:
+        approval, _text = session.approve(10)
+        bare, _book = _other_controller(
+            session, "legacy", policy=None, ledger=False, unsafe=True,
+        )
+        reason = raises(lambda: bare.execute(
+            session.agent, "buy_credit",
+            {"amount": 10, "currency": "CREDITS"}, approval,
+        ))
+        return (reason == SPEND_POLICY_MISSING and approval.spent is False
+                and session.agent.calls == 0
+                and session.ledger.committed_count() == 0)
+    finally:
+        session.close()
+
+
+add("unsafe_legacy_execute does not skip a missing spend policy",
+    test_legacy_does_not_skip_missing_policy)
+
+
+def test_bound_spend_capped_when_tool_is_not_named():
+    session = Session(per=100, window=1000, total=5000)
+    try:
+        approval, _text = session.approve(40)
+        tight = SpendPolicy(
+            "CREDITS", 1, 1, 1, window_seconds=86400, tools=["other_tool"],
+        )
+        peer, book = _other_controller(session, "unnamed", policy=tight)
+        reason = raises(lambda: peer.execute(
+            session.agent, "buy_credit",
+            {"amount": 40, "currency": "CREDITS"}, approval,
+        ))
+        return (reason == SPEND_CAP_EXCEEDED and approval.spent is False
+                and session.agent.calls == 0
+                and book.committed_count() == 0
+                and session.ledger.committed_count() == 0)
+    finally:
+        session.close()
+
+
+add("a bound spend stays capped when this controller does not name the tool",
+    test_bound_spend_capped_when_tool_is_not_named)
 
 
 def main():

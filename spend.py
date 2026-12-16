@@ -12,6 +12,12 @@ SPEND_AMOUNT_MISMATCH. A call that would pass a cap is denied with
 SPEND_CAP_EXCEEDED. Neither denial spends the approval, and neither appends
 to the ledger.
 
+A controller with no spend policy denies an approval that already carries
+a spend, with SPEND_POLICY_MISSING. A policy whose currency is not that
+bound unit denies it with SPEND_UNIT_MISMATCH and does not compare the
+amounts. Neither denial spends the approval. An approval with no spend
+line is unchanged on a controller that has no spend policy.
+
 The ledger is append-only and hash-chained. A commit is at-most-once per
 approval. Two checks that run at the same time share one lock: the second
 sees the first reservation, so they cannot both pass when together they
@@ -45,6 +51,8 @@ SPEND_LEDGER_BROKEN = "SPEND_LEDGER_BROKEN"
 SPEND_LEDGER_INVALID = "SPEND_LEDGER_INVALID"
 SPEND_LEDGER_MISSING = "SPEND_LEDGER_MISSING"
 SPEND_POLICY_INVALID = "SPEND_POLICY_INVALID"
+SPEND_POLICY_MISSING = "SPEND_POLICY_MISSING"
+SPEND_UNIT_MISMATCH = "SPEND_UNIT_MISMATCH"
 SPEND_WINDOW_RESET_DENIED = "SPEND_WINDOW_RESET_DENIED"
 SPEND_LEDGER_IS_APPEND_ONLY = "SPEND_LEDGER_IS_APPEND_ONLY"
 
@@ -238,16 +246,45 @@ def loosens(old, new):
     return False
 
 
+def approval_binds_spend(approval):
+    """True when the approval stored a spend amount or a spend unit."""
+    amount = getattr(approval, "spend_amount", None)
+    currency = getattr(approval, "spend_currency", None)
+    return amount is not None or currency is not None
+
+
+def _require_policy(policy):
+    """The controller's spend policy. None is missing, not invalid."""
+    if policy is None:
+        raise SpendError(SPEND_POLICY_MISSING)
+    if not isinstance(policy, SpendPolicy):
+        raise SpendError(SPEND_POLICY_INVALID)
+    return policy
+
+
+def _require_bound_unit(approval, policy):
+    """Deny before any numeric comparison when the bound unit differs.
+
+    An approval with no bound spend is left to the caller. A bound spend
+    whose unit is not this policy's currency is SPEND_UNIT_MISMATCH.
+    """
+    if not approval_binds_spend(approval):
+        return
+    unit = getattr(approval, "spend_currency", None)
+    if type(unit) is not str or unit != policy.currency:
+        raise SpendError(SPEND_UNIT_MISMATCH)
+
+
 def parse_spend(arguments, policy):
     """The declared amount and currency. Does not spend anything.
 
-    Missing amount, then an amount that is not a positive minor-unit integer,
-    then a missing currency, then a currency that is not the policy currency.
-    A float, a boolean, zero, a negative, and an integer past the safe
-    maximum are SPEND_AMOUNT_INVALID. Another currency is not converted.
+    No policy is SPEND_POLICY_MISSING. Missing amount, then an amount that
+    is not a positive minor-unit integer, then a missing currency, then a
+    currency that is not the policy currency. A float, a boolean, zero, a
+    negative, and an integer past the safe maximum are SPEND_AMOUNT_INVALID.
+    Another currency is not converted.
     """
-    if not isinstance(policy, SpendPolicy):
-        raise SpendError(SPEND_POLICY_INVALID)
+    _require_policy(policy)
     plain = _plain(arguments)
     if type(plain) is not dict:
         raise SpendError(SPEND_AMOUNT_MISSING)
@@ -267,9 +304,13 @@ def parse_spend(arguments, policy):
 def bound_spend(approval, arguments, policy):
     """Require the call to declare the amount stored on the approval.
 
-    Does not spend the approval. A call that never bound a spend is
+    Does not spend the approval and does not compare amounts across units.
+    No policy is SPEND_POLICY_MISSING. A policy currency that is not the
+    bound unit is SPEND_UNIT_MISMATCH. A call that never bound a spend is
     SPEND_AMOUNT_MISSING. A different integer is SPEND_AMOUNT_MISMATCH.
     """
+    _require_policy(policy)
+    _require_bound_unit(approval, policy)
     amount, currency = parse_spend(arguments, policy)
     stored_amount = getattr(approval, "spend_amount", None)
     stored_currency = getattr(approval, "spend_currency", None)
@@ -499,14 +540,16 @@ class SpendLedger:
                     or approval_id in self._held
                     or self._already_committed(committed, approval_id)):
                 raise SpendError("APPROVAL_ALREADY_USED")
+            _require_policy(policy)
+            _require_bound_unit(approval, policy)
+            if type(currency) is not str or currency != policy.currency:
+                raise SpendError(SPEND_CURRENCY_MISMATCH)
             reason, cap = assess_spend(
                 policy, committed, list(self._held.values()), amount, now,
             )
             if reason is not None:
                 extra = {"cap": cap} if cap else None
                 raise SpendError(reason, extra)
-            if currency != policy.currency:
-                raise SpendError(SPEND_CURRENCY_MISMATCH)
             self._held[approval_id] = amount
             return approval_id
 
@@ -534,6 +577,10 @@ class SpendLedger:
                 raise SpendError(SPEND_LEDGER_BROKEN)
             if self._already_committed(committed, approval_id):
                 raise SpendError("APPROVAL_ALREADY_USED")
+            _require_policy(policy)
+            _require_bound_unit(approval, policy)
+            if type(currency) is not str or currency != policy.currency:
+                raise SpendError(SPEND_CURRENCY_MISMATCH)
             others = [
                 value for key, value in self._held.items() if key != approval_id
             ]
