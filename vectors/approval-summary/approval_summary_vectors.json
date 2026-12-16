@@ -569,7 +569,7 @@
       },
       "issued_at": 1700000000,
       "expires_at": 1700000300,
-      "reason": "APPROVAL_SUMMARY_INVALID"
+      "reason": "SUMMARY_FORBIDDEN_CHAR"
     },
     {
       "id": "AS-R09",
@@ -595,7 +595,7 @@
       },
       "issued_at": 1700000000,
       "expires_at": 1700000300,
-      "reason": "APPROVAL_SUMMARY_INVALID"
+      "reason": "SUMMARY_FORBIDDEN_CHAR"
     },
     {
       "id": "AS-R11",
@@ -686,7 +686,7 @@
       },
       "issued_at": 1700000000,
       "expires_at": 1700000300,
-      "reason": "APPROVAL_SUMMARY_INVALID"
+      "reason": "SUMMARY_FORBIDDEN_CHAR"
     },
     {
       "id": "AS-R18",

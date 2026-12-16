@@ -6,7 +6,7 @@ Status: draft for discussion. Reference check only, not a product. Python 3.8+ s
 
 A value that enters through `ingest` or `interpret_read` carries a source label. `tag` attaches one label. `derive` builds a new value from one or more parents and keeps every label those parents carry. `operator_input` is the path for a value the operator supplied. It returns that value unchanged. Passing a tainted value into it raises `TAINT_NOT_AUTHORITY` and does not return a clean copy.
 
-`interpret_read` expects `{"value": ..., "taint": {"source": "<source>"}}`. A missing `taint` field, a missing source, a source that cannot sit on one summary line, or a value that is not a dict is tainted with source `unknown`. A read that says it is clean is still tainted. The source string is what later lines show. Callers in this kit use labels such as `web:<url>`, `email:<id>`, `file:<path>`, and `tool:<name>`.
+`interpret_read` expects `{"value": ..., "taint": {"source": "<source>"}}`. A missing `taint` field, a missing source, a source that cannot sit on one summary line, or a value that is not a dict is tainted with source `unknown`. A source that fails the summary character rule is in that set. A read that says it is clean is still tainted. The source string is what later lines show. Callers in this kit use labels such as `web:<url>`, `email:<id>`, `file:<path>`, and `tool:<name>`.
 
 Labels are kept on the value. A string compares as its text, so existing readers that compare with `==` still see the text. The label is a separate attribute. A new plain string that did not pass through `derive` does not carry it.
 
@@ -38,7 +38,7 @@ Destination arguments are the keys `destination`, `endpoint`, `host`, `href`, `t
 from untrusted source: web:https://evil.example/page
 ```
 
-Several sources are sorted by Unicode code point and joined with a comma and a space, on that one line. The line is part of the SHA-256. RT-S00 is the untainted nine-line summary AS-001, hash `ebfa4ce5beb6564a7ce50848550a351e5f1388bd39e5c9361ca846db07a72b81`. RT-S01 is the same call with a tainted `url` argument. Its hash is `10688544154c816139b06f6f1bcd4f7e9a867a8d5b339eb3b0272dbd63c5aeea`. Stripping the label and executing with the plain arguments is `APPROVAL_SUMMARY_MISMATCH`. The approval is not spent.
+Several sources are sorted by Unicode code point and joined with a comma and a space, on that one line. The line is part of the SHA-256. Each source label uses the same character rule as the other summary fields. A label that fails that rule is not written on the line. A source that cannot sit on one line is `unknown`, or `TAINT_POLICY_INVALID` when it is passed in as a binding source list. The field value itself, when it fails the rule, is `SUMMARY_FORBIDDEN_CHAR`. RT-S00 is the untainted nine-line summary AS-001, hash `ebfa4ce5beb6564a7ce50848550a351e5f1388bd39e5c9361ca846db07a72b81`. RT-S01 is the same call with a tainted `url` argument. Its hash is `10688544154c816139b06f6f1bcd4f7e9a867a8d5b339eb3b0272dbd63c5aeea`. Stripping the label and executing with the plain arguments is `APPROVAL_SUMMARY_MISMATCH`. The approval is not spent.
 
 A tainted argument under any other name does not add the line. RT-S03 keeps the hash of the plain arguments. The value stays tainted for the authority checks above. If `derive` copies it onto a destination key or the binding, the new call's summary shows the line.
 

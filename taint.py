@@ -9,11 +9,14 @@ Tainted content does not grant an approval, add an egress host, change a
 tool pin, choose a TTL, or loosen taint policy. Those stay on the human
 approval path. A tainted target or destination adds one summary line,
 `from untrusted source: <source>`, and that line is part of the summary hash.
+A source label that fails the summary character rule is not written on
+that line.
 
 Egress defaults to denying a tainted destination whose host is not already
 allowlisted. The policy can deny every tainted egress destination, or not
 deny on taint. A deny does not spend the approval.
 """
+from text_rules import TextRuleError, check_summary_text
 
 
 DEPTH_LIMIT = 48
@@ -103,18 +106,18 @@ class TaintedStr(str):
 
 
 def _safe_source(value):
-    """A source label that can sit on one summary line."""
+    """A source label that can sit on one summary line.
+
+    The shared summary character rule applies. A label that fails it is
+    unsafe and is not written on the line.
+    """
     if type(value) is not str or value == "" or len(value) > MAX_SOURCE_CHARS:
         return False
     if value != value.strip() or "," in value:
         return False
-    for ch in value:
-        code = ord(ch)
-        if code < 32 or code == 127 or code in (0x2028, 0x2029):
-            return False
     try:
-        value.encode("utf-8")
-    except UnicodeEncodeError:
+        check_summary_text(value)
+    except TextRuleError:
         return False
     return True
 
@@ -389,11 +392,18 @@ def summary_sources(binding, arguments, binding_sources=()):
 
 
 def summary_line(sources):
-    """The extra summary line, or None when sources is empty."""
+    """The extra summary line, or None when sources is empty.
+
+    Each label and the finished line pass the shared summary character rule.
+    """
     norm = normalize_sources(sources)
     if not norm:
         return None
-    return "from untrusted source: " + ", ".join(norm)
+    for item in norm:
+        check_summary_text(item)
+    line = "from untrusted source: " + ", ".join(norm)
+    check_summary_text(line)
+    return line
 
 
 def merge_binding(binding, binding_sources=()):
