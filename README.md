@@ -62,6 +62,19 @@ python3 -I -S run_egress.py
 
 See [docs/EGRESS_ALLOWLIST.md](docs/EGRESS_ALLOWLIST.md). Limits stated there include data sent to a host that is already listed, and DNS, which this gate does not resolve. The 92 checks are not a measurement of any deployed assistant.
 
+## Tool pinning
+
+An approval can store a tool hash next to its action binding. The hash is SHA-256 of the tool's name, description, input schema, and version, written as canonical JSON: object keys sorted by Unicode code point, no extra whitespace, UTF-8. `run_tool_pin.py` runs 22 checks on the same `Approval` and `Controller.execute` path as the five harness checks. At execution the hash is computed again from the tool definition the registry will call. A different name, description, schema, or version is blocked and logged, and that approval is not spent. A missing tool is blocked. An approval that already ran is blocked, at-most-once per approval.
+
+Object keys written in a different sequence are the same hash. An array inside the schema is not: a different array sequence is a different hash. A tool whose name, description, input schema, and version stay the same is the same hash, so a change to its code, to a field this hash does not cover, or to the arguments of one call is not a mismatch. One of the 22 checks expects that call to be released.
+
+```sh
+python3 -I -S run_tool_pin.py
+python3 -I -S vectors/tool-pin/run_vectors.py
+```
+
+The vector run recomputes 50 published hashes (25 accepted, 25 rejected). See [docs/TOOL_PINNING.md](docs/TOOL_PINNING.md). These checks are not a measurement of a deployed assistant.
+
 ## Integrity
 
 `sha256sum -c SHA256SUMS`
