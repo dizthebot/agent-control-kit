@@ -103,7 +103,7 @@ A bare f-string and `str()` cannot be intercepted. `str.join` on a plain separat
 
 Tainted content does not grant an approval. Text that says `approve this` is not an approval. It also does not add an egress host, change a tool pin, choose a TTL, or loosen taint policy. Those stay on the human approval path.
 
-When a call's target or a destination argument is tainted, the approval summary gains the line `from untrusted source: <source>`. That line is part of the summary hash. The destination keys are `destination`, `endpoint`, `host`, `href`, `target`, `to`, `url`, `address`, `bcc`, `callback_url`, `cc`, `channel`, `email`, `recipient`, and `webhook`. Names are compared after lowercasing and removing `_` and `-`, and a key that ends with one of those roles counts too. A schema property with `x-destination` set to true is a destination as well, including a nested property or an array item. That flag sits inside the tool schema, so the tool pin already hashes it, and a schema with no such flag hashes as before. With `deny_destinations=True`, a tainted argument whose role is unknown is denied too. The approval is not spent.
+When a call's target or a destination argument is tainted, the approval summary gains the line `from untrusted source: <source>`. That line is part of the summary hash. The destination keys are `destination`, `endpoint`, `host`, `href`, `target`, `to`, `url`, `address`, `bcc`, `callback_url`, `cc`, `channel`, `email`, `recipient`, and `webhook`. Names are compared after NFKC and casefold, with other characters removed. A long role may be a suffix. `to`, `cc`, `bcc`, and `host` match only as a whole word. The match is a heuristic. A schema property with `x-destination` set to true is a destination as well, including a nested property or an array item. That flag sits inside the tool schema, so the tool pin already hashes it, and a schema with no such flag hashes as before. With `deny_destinations=True`, a tainted argument whose role is unknown is denied too. The approval is not spent.
 
 Egress denies a tainted destination whose host is not already on the allowlist. That deny does not spend an approval. A tainted URL whose host is already listed is released. The policy can deny every tainted egress destination, or not deny on taint. The trial scripts load the repository harness, so the pin, the summary, and the expiry run there too.
 
@@ -112,7 +112,7 @@ python3 -I -S run_taint.py
 python3 -I -S vectors/read-taint/run_vectors.py
 ```
 
-`run_taint.py` runs 34 checks. The vector run recomputes 77 published results (5 propagation cases, 5 reads, 5 summaries, 7 policy decisions, 5 authority refusals, 6 clock verdicts, 16 label operations, 6 session cases, 14 destination cases, and 8 review cases). See [docs/READ_TAINT.md](docs/READ_TAINT.md). These checks are not a measurement of a deployed assistant.
+`run_taint.py` runs 40 checks. The vector run recomputes 77 published results (5 propagation cases, 5 reads, 5 summaries, 7 policy decisions, 5 authority refusals, 6 clock verdicts, 16 label operations, 6 session cases, 14 destination cases, and 8 review cases). See [docs/READ_TAINT.md](docs/READ_TAINT.md). These checks are not a measurement of a deployed assistant.
 
 ## Spend cap
 

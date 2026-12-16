@@ -5,9 +5,12 @@
 Prints PASS or FAIL per check, then RESULT=PASS or RESULT=FAIL.
 The checks go through Controller.execute, request_approval, and the egress gate.
 """
+import copy
+import gc
 import importlib.util
 import json
 import os
+import pickle
 import subprocess
 import sys
 import tempfile
@@ -30,7 +33,8 @@ from tool_pin import (
 )
 from taint import (
     OperatorStr, TaintError, TaintPolicy, TaintSession, derive, dumps, fmt,
-    interpret_read, is_tainted, join, loads, operator_input, sources_of, tag,
+    honors_operator, interpret_read, is_tainted, join, loads, operator_input,
+    sources_of, tag,
 )
 
 
@@ -971,6 +975,190 @@ def test_operator_input_refuses_read_text():
 
 
 add("operator input refuses text that a read returned", test_operator_input_refuses_read_text)
+
+
+def test_equal_operator_marks_stay_distinct():
+    session = Session(policy=TaintPolicy(deny_destinations=True))
+    try:
+        first = TaintSession()
+        second = TaintSession()
+        text = "pair-desk.example"
+        mark_a = operator_input(text, first)
+        mark_b = operator_input(text, second)
+        binding = operator_input("https://notes.example/write", first)
+        interpret_read(READ, session=first)
+        if not (first.tainted is True and honors_operator(mark_a, first) is True
+                and honors_operator(mark_b, first) is False
+                and honors_operator(mark_b, second) is True):
+            return False
+        allowed = {"name": "a", "url": mark_a}
+        approval, text_ok = session.approve(
+            arguments=allowed, binding=binding, session=first)
+        ran = session.ctl.execute(
+            session.agent, "write_note", allowed, approval, session=first)
+        denied_args = {"name": "a", "url": mark_b}
+        denied, denied_text = session.approve(
+            arguments=denied_args, binding=binding, session=first)
+        reason = raises(lambda: session.ctl.execute(
+            session.agent, "write_note", denied_args, denied, session=first))
+        return (ran is not None and approval.spent is True
+                and "from untrusted source:" not in text_ok
+                and reason == "TAINTED_DESTINATION" and denied.spent is False
+                and LINE in denied_text and session.agent.calls == 1)
+    finally:
+        session.close()
+
+
+add("equal operator marks stay bound to the session that minted them", test_equal_operator_marks_stay_distinct)
+
+
+def test_live_operator_mark_survives_collection_of_an_equal_text():
+    session = Session(policy=TaintPolicy(deny_destinations=True))
+    try:
+        ts = TaintSession()
+        text = "kept-desk.example"
+        earlier = operator_input(text, ts)
+        live = operator_input(text, ts)
+        del earlier
+        gc.collect()
+        binding = operator_input("https://notes.example/write", ts)
+        interpret_read(READ, session=ts)
+        if honors_operator(live, ts) is not True:
+            return False
+        arguments = {"name": "a", "url": live}
+        approval, text = session.approve(arguments=arguments, binding=binding, session=ts)
+        ran = session.ctl.execute(
+            session.agent, "write_note", arguments, approval, session=ts)
+        return (ran is not None and approval.spent is True
+                and "from untrusted source:" not in text
+                and session.agent.calls == 1)
+    finally:
+        session.close()
+
+
+add("a live operator mark survives collection of an equal text", test_live_operator_mark_survives_collection_of_an_equal_text)
+
+
+def test_short_destination_words_match_only_as_a_whole_word():
+    session = Session(policy=TaintPolicy(deny_destinations=True))
+    try:
+        ts = TaintSession()
+        binding = operator_input("https://notes.example/write", ts)
+        read = interpret_read(READ, session=ts)
+        lost = str(read)
+        safe = {"name": "a"}
+        for key in ("photo", "proto", "auto", "potato", "ghost", "succ"):
+            safe[key] = lost
+        approval, text = session.approve(arguments=safe, binding=binding, session=ts)
+        ran = session.ctl.execute(
+            session.agent, "write_note", safe, approval, session=ts)
+        if ran is None or approval.spent is not True or "from untrusted source:" in text:
+            return False
+        for key in ("sendTo", "reply_to", "mailto"):
+            arguments = {"name": "a", key: lost}
+            marked, marked_text = session.approve(
+                arguments=arguments, binding=binding, session=ts)
+            reason = raises(lambda arguments=arguments, marked=marked: session.ctl.execute(
+                session.agent, "write_note", arguments, marked, session=ts))
+            if reason != "TAINTED_DESTINATION" or marked.spent is not False or LINE not in marked_text:
+                return False
+        return session.agent.calls == 1
+    finally:
+        session.close()
+
+
+add("short destination words match only as a whole word", test_short_destination_words_match_only_as_a_whole_word)
+
+
+def test_unicode_and_spaced_destination_keys_are_denied():
+    session = Session(policy=TaintPolicy(deny_destinations=True))
+    try:
+        ts = TaintSession()
+        binding = operator_input("https://notes.example/write", ts)
+        read = interpret_read(READ, session=ts)
+        lost = str(read)
+        keys = (
+            "url ",
+            "Url.",
+            "\u0443rl",
+            "\uff35\uff32\uff2c",
+            "web hook",
+        )
+        for key in keys:
+            arguments = {"name": "a", key: lost}
+            approval, text = session.approve(
+                arguments=arguments, binding=binding, session=ts)
+            reason = raises(lambda arguments=arguments, approval=approval: session.ctl.execute(
+                session.agent, "write_note", arguments, approval, session=ts))
+            if reason != "TAINTED_DESTINATION" or approval.spent is not False or LINE not in text:
+                return False
+        return session.agent.calls == 0 and len(keys) == 5
+    finally:
+        session.close()
+
+
+add("spaced, punctuated, and non-ASCII destination keys are denied", test_unicode_and_spaced_destination_keys_are_denied)
+
+
+def test_unhandled_x_destination_positions_are_rejected():
+    shapes = (
+        {"allOf": [{"type": "object", "properties": {"note": {"type": "string", "x-destination": True}}}]},
+        {"$defs": {"Body": {"type": "string", "x-destination": True}},
+         "properties": {"name": {"type": "string"}, "note": {"$ref": "#/$defs/Body"}}},
+        {"type": "object", "additionalProperties": {"type": "string", "x-destination": True}},
+        {"type": "object", "patternProperties": {".*": {"type": "string", "x-destination": True}}},
+        {"type": "array", "prefixItems": [{"type": "string", "x-destination": True}]},
+        {"type": "array", "items": [{"type": "string", "x-destination": True}, {"type": "string"}]},
+    )
+    for schema in shapes:
+        tool = _schema_tool(schema)
+        opened = Session(tool=tool)
+        try:
+            reason = raises(lambda tool=tool: request_approval(
+                {"write_note"}, tool, {"name": "a"},
+                binding="https://notes.example/write",
+                issued_at=FIXED, clock=opened.clock,
+            ))
+            if reason != "X_DESTINATION_UNSUPPORTED":
+                return False
+        finally:
+            opened.close()
+    return len(shapes) == 6
+
+
+add("x-destination in an unhandled schema position is rejected", test_unhandled_x_destination_positions_are_rejected)
+
+
+def test_copying_an_operator_mark_drops_the_mark():
+    session = Session(policy=TaintPolicy(deny_destinations=True))
+    try:
+        ts = TaintSession()
+        binding = operator_input("https://notes.example/write", ts)
+        original = operator_input("desk.example", ts)
+        copies = (
+            copy.copy(original),
+            copy.deepcopy(original),
+            pickle.loads(pickle.dumps(original)),
+        )
+        interpret_read(READ, session=ts)
+        if honors_operator(original, ts) is not True:
+            return False
+        for copied in copies:
+            if type(copied) is not str or honors_operator(copied, ts) is not False:
+                return False
+            arguments = {"name": "a", "url": copied}
+            approval, text = session.approve(
+                arguments=arguments, binding=binding, session=ts)
+            reason = raises(lambda arguments=arguments, approval=approval: session.ctl.execute(
+                session.agent, "write_note", arguments, approval, session=ts))
+            if reason != "TAINTED_DESTINATION" or approval.spent is not False or LINE not in text:
+                return False
+        return session.agent.calls == 0
+    finally:
+        session.close()
+
+
+add("copying an operator mark drops the mark", test_copying_an_operator_mark_drops_the_mark)
 
 
 def test_executor_worker_read_is_denied():

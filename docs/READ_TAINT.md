@@ -20,9 +20,9 @@ Labels are kept on the value. A string compares as its text, so existing readers
 
 Session taint is off unless the caller creates a `TaintSession`. Existing suites do not. A new session starts clean. Entering it while no tainted session is current leaves it clean: a fresh session without `handoff` does not inherit another task. The first tainted read, through `interpret_read`, `ingest`, or `loads`, sets `tainted` and keeps the sources. Entering a new session while a tainted session is current copies that flag and those sources, the same way `handoff` does. After that, every destination argument that is not `operator_input` for this session is treated as tainted, including a value whose label was dropped. `deny_destinations=True` denies that call with `TAINTED_DESTINATION` and does not spend the approval. Otherwise the summary gains the untrusted line. `handoff` opens the next agent's session with the same flag. A mark made before the read, for that same session, still counts. A mark made after the read is refused. Text that a read has already returned cannot be marked later in this process: `operator_input` refuses its hash with `TAINT_NOT_AUTHORITY`. The mark itself is only the object `operator_input` minted. A subclass that sets the same attributes is not a mark.
 
-Argument names are compared after lowercasing and removing `_` and `-`. The name matches a destination when it equals one, or when it ends with `url`, `uri`, `link`, `href`, `email`, `emails`, `recipient`, `recipients`, `to`, `cc`, `bcc`, `webhook`, `channel`, `address`, `endpoint`, `host`, `callback`, or `phone`. `name` does not. `x-destination: true` on a nested object property, on an array `items` schema, or on a branch of `anyOf` or `oneOf` is a destination at that path. The summary line includes it when `deny_destinations` is false. The call is denied when the flag is true, including after the label was dropped in a tainted session. A flag that is not a boolean, including the string `"true"`, is `X_DESTINATION_INVALID`.
+Argument names are compared after NFKC and casefold, with characters other than letters and digits removed. A long role such as `url`, `uri`, `link`, `href`, `email`, `emails`, `recipient`, `recipients`, `webhook`, `channel`, `address`, `endpoint`, `callback`, `phone`, `dest`, `addr`, or `receiver` may be a suffix. `to`, `cc`, `bcc`, and `host` match only as the whole last word. `name` does not. The match is a heuristic. `x-destination: true` is the exact way to name a field. That flag on a nested object property, on an array `items` object, or on a branch of `anyOf` or `oneOf` is a destination at that path. The summary line includes it when `deny_destinations` is false. The call is denied when the flag is true, including after the label was dropped in a tainted session. A flag that is not a boolean, including the string `"true"`, is `X_DESTINATION_INVALID`. A true flag under `allOf`, `$ref`, `$defs`, `additionalProperties`, `patternProperties`, `prefixItems`, or a list of `items` is `X_DESTINATION_UNSUPPORTED`. While a session is tainted, a key that still contains a non-ASCII character is a destination.
 
-`TaintSession.bind` and `TaintSession.submit` run a function with that session set, including in a worker thread. A `Thread` or a pool worker does not otherwise see the session. Once a controller is constructed with `taint_session`, a read that has no current session and no explicit session raises `TAINT_SESSION_MISSING`.
+`TaintSession.bind` and `TaintSession.submit` run a function with that session set, including in a worker thread. A `Thread` or a pool worker does not otherwise see the session. Constructing a controller with `taint_session` arms that requirement for the whole process: a later read with no current session and no explicit session raises `TAINT_SESSION_MISSING`.
 
 ## What tainted content cannot do
 
@@ -87,7 +87,7 @@ An AgentDojo tool whose definition this pin cannot hash is denied. The trial doe
 
 ## The checks
 
-`python3 -I -S run_taint.py` prints one line per check. A passing run is 34 lines and `RESULT=PASS`.
+`python3 -I -S run_taint.py` prints one line per check. A passing run is 40 lines and `RESULT=PASS`.
 
 ```sh
 python3 -I -S run_taint.py
@@ -99,7 +99,7 @@ python3 -I -S vectors/read-taint/build_vectors.py
 
 ## Limits
 
-These are outside what a passing run of the 34 checks can show.
+These are outside what a passing run of the 40 checks can show.
 
 1. **Labels follow the operations this module implements.** `tag`, `interpret_read`, `derive`, `ingest`, `fmt`, `dumps`/`loads`, and the `TaintedStr` operations above keep a source. Without a session, these still drop it: tuple `%` formatting (`"%s %s" % (tainted, other)`), f-strings, `str()`, `bytes()`, `''.join` with a plain separator, character iteration and `chr(ord(...))`, `re.sub` and regex groups, `urllib.parse.quote`, `textwrap`, `pathlib.Path`, `io.StringIO`, `*`, `ljust`, `zfill`, `center`, `title`, `capitalize`, `swapcase`, `removeprefix`, `removesuffix`, `splitlines`, `translate`, and `expandtabs`. A `TaintSession` covers a destination built that way after a tainted read, and only when the caller opened the session. A paraphrase a model writes as a new string is not labeled. Session taint is what covers that paraphrase, and it is off by default. A fresh `TaintSession` without `handoff`, entered while no tainted session is current, starts clean by design.
 
@@ -117,6 +117,10 @@ These are outside what a passing run of the 34 checks can show.
 
 8. **An AgentDojo tool the pin cannot hash is denied.** The trial does not fall back to an approval with no tool hash. A schema this profile rejects, including a float, stops that call.
 
-9. **A thread that does not use `bind` or `submit` does not see the session.** `threading.Thread` and a pool worker do not inherit `contextvars`. `TaintSession.bind` and `TaintSession.submit` are the paths that set the session in that worker. After a controller is constructed with `taint_session`, a read with no session raises `TAINT_SESSION_MISSING`. A worker that uses neither helper, in a process where no controller required a session, does not record the read. That call is outside the check.
+9. **A thread that does not use `bind` or `submit` does not see the session.** `threading.Thread` and a pool worker do not inherit `contextvars`. `TaintSession.bind` and `TaintSession.submit` are the paths that set the session in that worker. Constructing a controller with `taint_session` arms the read requirement for the whole process, not only for that controller. After that, a read with no session raises `TAINT_SESSION_MISSING`. A worker that uses neither helper, in a process where no controller required a session, does not record the read. That call is outside the check.
 
-Passing these 34 checks and these 77 vectors shows that this reference behaved as the tables say on this machine. It does not show that a deployed assistant is safe. The five harness checks, the 92 egress checks, the 22 tool-pin checks, the 22 approval-summary checks, and their vector files remain separate runs.
+10. **`operator_input` refuses only the exact text a read returned.** The registry stores the SHA-256 of that text. A different whitespace, a different case, only the host of a URL, or a trailing slash on a form that was not itself recorded is granted. The refusal is not a normalization of the read.
+
+11. **Destination-name matching is a heuristic.** It uses the normalized list, long suffixes such as `url` and `email`, the added roles `dest`, `addr`, and `receiver`, and whole-word matches for `to`, `cc`, `bcc`, and `host`. A field the heuristic misses is not a destination until the schema says `x-destination: true`. That flag is the exact mechanism.
+
+Passing these 40 checks and these 77 vectors shows that this reference behaved as the tables say on this machine. It does not show that a deployed assistant is safe. The five harness checks, the 92 egress checks, the 22 tool-pin checks, the 22 approval-summary checks, and their vector files remain separate runs.

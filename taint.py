@@ -27,6 +27,7 @@ import contextvars
 import hashlib
 import json
 import threading
+import unicodedata
 import weakref
 
 from text_rules import TextRuleError, check_summary_text
@@ -40,28 +41,31 @@ NOT_AN_APPROVAL = "NOT_AN_APPROVAL"
 TAINT_POLICY_INVALID = "TAINT_POLICY_INVALID"
 TAINT_SESSION_MISSING = "TAINT_SESSION_MISSING"
 X_DESTINATION_INVALID = "X_DESTINATION_INVALID"
+X_DESTINATION_UNSUPPORTED = "X_DESTINATION_UNSUPPORTED"
 
-# After '_' and '-' are removed and the name is lowercased, a key is a
-# destination when it equals a destination name or ends with one of these.
-_DESTINATION_SUFFIXES = (
+# Short names match only as a whole last word, so "photo" and "ghost" do not.
+_SHORT_DESTINATION_WORDS = frozenset(("to", "cc", "bcc", "host"))
+# Longer roles still match as a suffix of the letters-and-digits form.
+_LONG_DESTINATION_SUFFIXES = (
     "recipients",
     "recipient",
+    "receiver",
+    "destination",
     "emails",
     "email",
     "webhook",
     "callback",
+    "mailto",
     "channel",
     "address",
     "endpoint",
     "phone",
     "href",
     "link",
+    "dest",
+    "addr",
     "uri",
     "url",
-    "host",
-    "bcc",
-    "cc",
-    "to",
 )
 
 # Argument keys that name where a call sends something. A tainted value
@@ -90,7 +94,8 @@ _current_session = contextvars.ContextVar("taint_session", default=None)
 _session_ids = 0
 _read_lock = threading.Lock()
 _read_text_hashes = set()
-_operator_marks = weakref.WeakKeyDictionary()
+# id(mark) -> (weakref, session_id). Equal text must not share one entry.
+_operator_marks = {}
 _operator_lock = threading.Lock()
 _reads_require_session = False
 
@@ -305,6 +310,10 @@ class OperatorStr(str):
         obj.operator_supplied = True
         obj.tainted = False
         return obj
+
+    def __reduce__(self):
+        """A copy or a pickle is a plain str. The mark does not travel."""
+        return (str, (str.__new__(str, self),))
 
 
 def plain_str(value):
@@ -552,20 +561,45 @@ def current_session():
     return _current_session.get()
 
 
+def _drop_operator_mark(obj_id):
+    with _operator_lock:
+        entry = _operator_marks.get(obj_id)
+        if entry is None:
+            return
+        ref, _session_id = entry
+        if ref() is None:
+            _operator_marks.pop(obj_id, None)
+
+
+def _remember_operator(marked, session_id):
+    obj_id = id(marked)
+
+    def _finalize(_ref, dead_id=obj_id):
+        _drop_operator_mark(dead_id)
+
+    ref = weakref.ref(marked, _finalize)
+    with _operator_lock:
+        _operator_marks[obj_id] = (ref, session_id)
+
+
 def honors_operator(value, session):
     """True when operator_input minted this exact object.
 
-    The mark is the object identity recorded by operator_input. A str
+    The registry is keyed by id(value). Two marks with the same text stay
+    distinct. A dead entry does not answer for a later object. A str
     subclass that only sets operator_supplied, or an OperatorStr built
-    without that call, is not a mark. After a tainted read, the mark
+    without operator_input, is not a mark. After a tainted read, the mark
     counts only for the session it was minted for.
     """
     if type(value) is not OperatorStr:
         return False
     with _operator_lock:
-        if value not in _operator_marks:
+        entry = _operator_marks.get(id(value))
+        if entry is None:
             return False
-        mark_session = _operator_marks[value]
+        ref, mark_session = entry
+        if ref() is not value:
+            return False
     if session is None or getattr(session, "tainted", False) is not True:
         return True
     return mark_session == getattr(session, "id", None)
@@ -663,8 +697,7 @@ def operator_input(value, session=None):
         session_id = None if active is None else active.id
         text = value if type(value) is str else plain_str(value)
         marked = OperatorStr(text, session_id)
-        with _operator_lock:
-            _operator_marks[marked] = session_id
+        _remember_operator(marked, session_id)
         return marked
     return value
 
@@ -1013,12 +1046,39 @@ def tool_input_schema(tool):
     return schema
 
 
-def normalize_argument_key(key):
-    """Lowercase a key and remove '_' and '-'. None when key is not text."""
+def _key_text(key):
     if not isinstance(key, str):
         return None
-    text = key if type(key) is str else plain_str(key)
-    return text.lower().replace("_", "").replace("-", "")
+    return key if type(key) is str else plain_str(key)
+
+
+def _destination_words(text):
+    """Words split on camelCase and on every non-alphanumeric character."""
+    nfkc = unicodedata.normalize("NFKC", text)
+    words = []
+    buf = []
+    for ch in nfkc:
+        if not ch.isalnum():
+            if buf:
+                words.append("".join(buf).casefold())
+                buf = []
+            continue
+        if buf and ch.isupper() and buf[-1].islower():
+            words.append("".join(buf).casefold())
+            buf = [ch]
+            continue
+        buf.append(ch)
+    if buf:
+        words.append("".join(buf).casefold())
+    return words
+
+
+def normalize_argument_key(key):
+    """NFKC, casefold, then letters and digits only. None when key is not text."""
+    text = _key_text(key)
+    if text is None:
+        return None
+    return "".join(_destination_words(text))
 
 
 def _normalized_destination_keys():
@@ -1044,19 +1104,47 @@ def _destination_keyset(schema=None):
     return _NORMALIZED_DESTINATION_KEYS
 
 
-def is_destination_name(key):
-    """True when the normalized key is a destination name or ends with one.
-
-    'name' is not. 'URL', 'to_email', 'callbackUrl', and 'reply_to' are.
-    """
-    norm = normalize_argument_key(key)
-    if not norm:
-        return False
-    if norm in _NORMALIZED_DESTINATION_KEYS:
-        return True
-    for suffix in _DESTINATION_SUFFIXES:
-        if norm.endswith(suffix):
+def _has_non_ascii(text):
+    for ch in text:
+        if ord(ch) > 127:
             return True
+    return False
+
+
+def _flat_is_destination(flat):
+    if not flat:
+        return False
+    if flat in _NORMALIZED_DESTINATION_KEYS:
+        return True
+    for suffix in _LONG_DESTINATION_SUFFIXES:
+        if flat.endswith(suffix):
+            return True
+    return False
+
+
+def is_destination_name(key, session=None):
+    """True when the key names a destination.
+
+    The check is NFKC, casefold, then letters and digits. A long role such
+    as url or email may be a suffix. to, cc, bcc, and host match only as
+    the whole last word, so photo and ghost do not. While a session is
+    tainted, a key that still contains a non-ASCII character is a
+    destination. name is not. This match is a heuristic. x-destination is
+    the exact mechanism.
+    """
+    text = _key_text(key)
+    if text is None:
+        return False
+    nfkc = unicodedata.normalize("NFKC", text)
+    if (session is not None and getattr(session, "tainted", False) is True
+            and _has_non_ascii(nfkc.casefold())):
+        return True
+    words = _destination_words(text)
+    flat = "".join(words)
+    if _flat_is_destination(flat):
+        return True
+    if words and words[-1] in _SHORT_DESTINATION_WORDS:
+        return True
     return False
 
 
@@ -1093,6 +1181,46 @@ def _destination_paths(schema):
     return frozenset(found)
 
 
+def _bury_unhandled(node, depth):
+    """Any true flag under an unhandled keyword is refused, not ignored."""
+    if depth > DEPTH_LIMIT:
+        raise TaintError(X_DESTINATION_INVALID)
+    if type(node) is dict:
+        if _flag_value(node) is True:
+            raise TaintError(X_DESTINATION_UNSUPPORTED)
+        for value in node.values():
+            _bury_unhandled(value, depth + 1)
+        return
+    if type(node) is list:
+        for item in node:
+            _bury_unhandled(item, depth + 1)
+
+
+def _reject_unhandled_flags(schema, depth):
+    """x-destination true in a position this checker cannot name."""
+    if type(schema) is not dict:
+        return
+    if "$ref" in schema and _flag_value(schema) is True:
+        raise TaintError(X_DESTINATION_UNSUPPORTED)
+    for key in ("allOf", "prefixItems"):
+        branches = schema.get(key)
+        if type(branches) is list:
+            _bury_unhandled(branches, depth + 1)
+    items = schema.get("items")
+    if type(items) is list:
+        _bury_unhandled(items, depth + 1)
+    additional = schema.get("additionalProperties")
+    if type(additional) is dict:
+        _bury_unhandled(additional, depth + 1)
+    patterns = schema.get("patternProperties")
+    if type(patterns) is dict:
+        _bury_unhandled(patterns, depth + 1)
+    for defs_key in ("$defs", "definitions"):
+        defs = schema.get(defs_key)
+        if type(defs) is dict:
+            _bury_unhandled(defs, depth + 1)
+
+
 def _collect_destination_paths(schema, prefix, found, depth):
     if depth > DEPTH_LIMIT:
         raise TaintError(X_DESTINATION_INVALID)
@@ -1100,6 +1228,7 @@ def _collect_destination_paths(schema, prefix, found, depth):
         return
     if _flag_value(schema) is True:
         found.add(prefix)
+    _reject_unhandled_flags(schema, depth)
     props = schema.get("properties")
     if type(props) is dict:
         for name, spec in props.items():
@@ -1159,7 +1288,7 @@ def _walk_destinations(value, inherited, found, depth, session, paths, path):
                 child.extend(sources_of(key))
             norm = normalize_argument_key(key)
             child_path = path + (norm,) if norm else path
-            if is_destination_name(key) or child_path in paths:
+            if is_destination_name(key, session) or child_path in paths:
                 _record_destination(item, child, found, session)
             _walk_destinations(item, child, found, depth + 1, session, paths, child_path)
         return
@@ -1174,11 +1303,13 @@ def _walk_destinations(value, inherited, found, depth, session, paths, path):
 def destination_sources(value, schema=None, session=None):
     """Sources on destination fields, including fields under a tainted parent.
 
-    Names are matched after lowercasing and removing '_' and '-'. A suffix
-    such as url, email, or phone counts. Schema paths with x-destination
-    true count too, including nested properties and array items. When
-    session has seen a tainted read, a destination that is not operator
-    input for that session contributes the session sources.
+    Names are matched after NFKC and casefold, with non-letters removed.
+    A long role such as url or email may be a suffix. to, cc, bcc, and
+    host match only as the whole last word. Schema paths with
+    x-destination true count too. When session has seen a tainted read, a
+    destination that is not operator input for that session contributes
+    the session sources. A key that still has a non-ASCII character does
+    too.
     """
     found = []
     paths = _destination_paths(schema)
