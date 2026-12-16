@@ -20,6 +20,11 @@ A URL or a rendered text that carries taint is a tainted destination.
 The default policy denies it when the host is not already allowlisted, and
 does not spend an approval on that deny. A tainted host list cannot add a
 host. ingest() returns the text labeled with a source. It still does not fetch.
+
+A used-approval store is optional. When it is attached, a fetch, a render,
+or an added host records the approval in that file before the effect. A
+second consumer is denied and the approval is not spent. No store means
+cross-process single use is not guaranteed.
 """
 import hashlib
 import html
@@ -287,7 +292,8 @@ def _normalize_many(hosts):
 class EgressGate:
     """Owner allowlist plus the check that runs before a fetch, a render, or a redirect."""
 
-    def __init__(self, log, path, taint_policy=None, clock=None, revocation=None):
+    def __init__(self, log, path, taint_policy=None, clock=None, revocation=None,
+                 used_store=None):
         from taint import TAINT_NOT_AUTHORITY, TAINT_POLICY_INVALID, TaintError
         from taint import TaintPolicy, is_tainted
         if not isinstance(log, FailureLog):
@@ -304,6 +310,13 @@ class EgressGate:
             if not isinstance(revocation, RevocationRecord):
                 raise EgressBlocked("REVOCATION_RECORD_INVALID")
         self.revocation = revocation
+        if is_tainted(used_store):
+            raise TaintError(TAINT_NOT_AUTHORITY)
+        if used_store is not None:
+            from single_use import UsedApprovalStore
+            if not isinstance(used_store, UsedApprovalStore):
+                raise EgressBlocked("STORE_INVALID")
+        self.used_store = used_store
         if taint_policy is None:
             self.taint_policy = TaintPolicy()
         elif is_tainted(taint_policy):
@@ -315,7 +328,7 @@ class EgressGate:
 
     @classmethod
     def create(cls, log, path, hosts, taint_policy=None, clock=None,
-               revocation=None):
+               revocation=None, used_store=None):
         """Owner setup. Refuses to replace a policy file or an existing policy record."""
         names = _normalize_many(hosts)
         if os.path.exists(path):
@@ -324,6 +337,7 @@ class EgressGate:
             raise EgressBlocked("POLICY_EXISTS")
         gate = cls(
             log, path, taint_policy, clock=clock, revocation=revocation,
+            used_store=used_store,
         )
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         fd = os.open(path, flags, 0o644)
@@ -577,6 +591,15 @@ class EgressGate:
         self._check_window(approval)
         if scope_name == "egress_fetch":
             self._check_host_cutoff(approval, binding)
+        if self.used_store is not None:
+            from single_use import UsedStoreError
+            from taint import TaintError
+            try:
+                self.used_store.consume(approval)
+            except UsedStoreError as exc:
+                raise EgressBlocked(exc.reason)
+            except TaintError as exc:
+                raise EgressBlocked(exc.reason)
         approval.spent = True
 
     def _now(self):

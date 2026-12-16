@@ -19,9 +19,12 @@ amounts. Neither denial spends the approval. An approval with no spend
 line is unchanged on a controller that has no spend policy.
 
 The ledger is append-only and hash-chained. A commit is at-most-once per
-approval. Two checks that run at the same time share one lock: the second
-sees the first reservation, so they cannot both pass when together they
-would exceed a cap.
+approval. reserve and commit hold one exclusive OS file lock from the
+balance read through the append, and the ledger is read again under that
+lock. A second process sharing the file cannot commit a spend that would
+exceed a cap. The lock is same-host. It is not a network-filesystem lock.
+Two checks in this process still share that lock: the second sees the
+first reservation.
 
 Tainted content cannot raise a cap, reset the window, or change the
 currency. Raising a cap uses the same human-approval grant as a taint
@@ -33,6 +36,7 @@ import json
 import os
 import threading
 
+from filelock import ExclusiveLock, LockTimeout
 from tool_pin import MAX_SAFE_INT, MAX_UNIX, MIN_UNIX
 
 
@@ -416,11 +420,26 @@ class SpendLedger:
     No edit or delete API. verify() detects an edited, removed, or reordered
     line, and a line whose hash was rebuilt after this process had already
     read the chain. A second object that opens the file later does not share
-    that memory of the head. Reservations live in this process, under a lock.
+    that memory of the head. head_hash() is that head. A witness compares a
+    recorded head so truncation or rollback fails closed with LEDGER_INVALID.
+
+    reserve holds an exclusive OS file lock until commit or release. The
+    lock is on this data file, so a symlink or a hardlink waits too. The
+    balance is read again under that lock. Reservations live in this
+    process. Another process blocks on the lock, then reads the appended
+    lines. The lock is same-host, not a network filesystem. Two ledgers
+    opened on the same path in one thread block each other until the
+    first releases. lock_timeout, in seconds, gives up with LOCK_TIMEOUT
+    instead of waiting. The default is to wait.
+
+    used_store, when set, is checked and appended by commit before the
+    ledger line. A denial does not append and does not mark the approval
+    spent. No store means that file is not consulted.
     """
 
-    def __init__(self, path, revocation=None):
-        if _tainted(path) or _tainted(revocation):
+    def __init__(self, path, revocation=None, used_store=None, lock_timeout=None):
+        if (_tainted(path) or _tainted(revocation) or _tainted(used_store)
+                or _tainted(lock_timeout)):
             from taint import TAINT_NOT_AUTHORITY, TaintError
             raise TaintError(TAINT_NOT_AUTHORITY)
         if type(path) is not str or path == "":
@@ -429,21 +448,85 @@ class SpendLedger:
             from revocation import RevocationRecord
             if not isinstance(revocation, RevocationRecord):
                 raise SpendError("REVOCATION_RECORD_INVALID")
+        if used_store is not None:
+            from single_use import UsedApprovalStore
+            if not isinstance(used_store, UsedApprovalStore):
+                from single_use import STORE_INVALID
+                raise SpendError(STORE_INVALID)
         self._path = path
         self._revocation = revocation
+        self._used_store = used_store
         self._lock = threading.RLock()
+        self._os = ExclusiveLock(path, timeout=lock_timeout)
         self._held = {}
         self._seen = None
+        self._os_depth = 0
+        self._os_locked = False
         if not os.path.exists(path):
-            open(path, "x").close()
+            try:
+                open(path, "x").close()
+            except FileExistsError:
+                pass
+
+    def _begin(self):
+        """Thread lock, then the OS lock when this process does not hold it."""
+        self._lock.acquire()
+        try:
+            if self._os_depth == 0 and not self._os_locked:
+                try:
+                    held = self._os.acquire()
+                except LockTimeout:
+                    raise SpendError("LOCK_TIMEOUT")
+                if not held:
+                    raise SpendError(SPEND_LEDGER_BROKEN)
+                self._os_locked = True
+            self._os_depth += 1
+        except BaseException:
+            self._lock.release()
+            raise
+
+    def _end(self):
+        """Drop one thread-lock level. Drop the OS lock when nothing is held."""
+        self._os_depth -= 1
+        try:
+            if self._os_depth == 0 and not self._held and self._os_locked:
+                self._os.release()
+                self._os_locked = False
+        finally:
+            self._lock.release()
 
     @property
     def path(self):
         return self._path
 
+    def _text(self):
+        """The file this lock still guards. A replaced path is a broken ledger."""
+        if not self._os.still_current():
+            raise SpendError(SPEND_LEDGER_BROKEN)
+        data = self._os.read_bytes()
+        if data is None:
+            if self._os.locks_data_file():
+                raise SpendError(SPEND_LEDGER_BROKEN)
+            with open(self._path, encoding="utf-8") as handle:
+                return handle.read()
+        return data.decode("utf-8")
+
     def _entries(self):
-        with open(self._path, encoding="utf-8") as handle:
-            return [json.loads(line) for line in handle if line.strip()]
+        text = self._text()
+        return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+    def _append_line(self, line):
+        """Append through the locked descriptor. A replaced path writes nothing."""
+        if not self._os.still_current():
+            raise SpendError(SPEND_LEDGER_BROKEN)
+        if self._os.append_bytes(line.encode("utf-8")):
+            return
+        if self._os.locks_data_file() or not self._os.still_current():
+            raise SpendError(SPEND_LEDGER_BROKEN)
+        with open(self._path, "a", encoding="utf-8") as handle:
+            handle.write(line)
+            handle.flush()
+            os.fsync(handle.fileno())
 
     def _verify_holding(self):
         prev = GENESIS
@@ -491,26 +574,64 @@ class SpendLedger:
 
     def verify(self):
         """Return (ok, reason)."""
-        with self._lock:
+        self._begin()
+        try:
             return self._verify_holding()
+        finally:
+            self._end()
 
     def entries(self):
-        with self._lock:
+        self._begin()
+        try:
             try:
                 return list(self._entries())
             except (OSError, UnicodeError, ValueError):
                 return []
+        finally:
+            self._end()
 
     def committed_count(self):
-        with self._lock:
+        self._begin()
+        try:
             try:
                 return len(self._entries())
             except (OSError, UnicodeError, ValueError):
                 return 0
+        finally:
+            self._end()
 
     def pending_count(self):
-        with self._lock:
+        self._begin()
+        try:
             return len(self._held)
+        finally:
+            self._end()
+
+    def head_hash(self):
+        """The chain head, or 64 zeroes when the file has no lines.
+
+        A chain that does not verify raises LEDGER_INVALID. reserve and
+        commit still report SPEND_LEDGER_BROKEN for that file, which is
+        the reason those paths already used.
+        """
+        from single_use import LEDGER_INVALID
+        self._begin()
+        try:
+            ok, _reason = self._verify_holding()
+            if not ok:
+                raise SpendError(LEDGER_INVALID)
+            try:
+                committed = self._entries()
+            except (OSError, UnicodeError, ValueError):
+                raise SpendError(LEDGER_INVALID)
+            if not committed:
+                return GENESIS
+            digest = committed[-1].get("hash")
+            if type(digest) is not str or len(digest) != 64:
+                raise SpendError(LEDGER_INVALID)
+            return digest
+        finally:
+            self._end()
 
     def edit(self, *args, **kwargs):
         raise SpendError(SPEND_LEDGER_IS_APPEND_ONLY)
@@ -526,11 +647,14 @@ class SpendLedger:
     def reserve(self, approval, amount, currency, now, policy):
         """Hold amount against the caps. A denial writes nothing.
 
-        The hold is visible to the next caller that reaches this lock.
+        The OS file lock is taken before the ledger is read and is held
+        until commit or release. The hold is visible to the next caller
+        in this process. Another process waits, then reads the file again.
         The same approval cannot be held twice, and an approval id that is
         already in the chain cannot be held again.
         """
-        with self._lock:
+        self._begin()
+        try:
             ok, _reason = self._verify_holding()
             if not ok:
                 raise SpendError(SPEND_LEDGER_BROKEN)
@@ -558,6 +682,8 @@ class SpendLedger:
                 raise SpendError(reason, extra)
             self._held[approval_id] = amount
             return approval_id
+        finally:
+            self._end()
 
     def _check_revocation(self, approval):
         """A cut-off writes nothing and does not spend the approval."""
@@ -569,18 +695,53 @@ class SpendLedger:
         except RevocationError as exc:
             raise SpendError(exc.reason)
 
-    def release(self, approval_id):
-        """Drop a hold that was not committed. A missing hold is a no-op."""
-        with self._lock:
-            self._held.pop(approval_id, None)
+    def _consume_stores(self, approval, extra):
+        """Record the approval before the ledger line. A miss does not append."""
+        from single_use import UsedStoreError
+        from taint import TaintError
+        chosen = []
+        seen = set()
+        for store in (self._used_store, extra):
+            if store is None:
+                continue
+            try:
+                key = os.path.realpath(store.path)
+            except OSError:
+                key = getattr(store, "path", id(store))
+            if key in seen:
+                continue
+            seen.add(key)
+            chosen.append(store)
+        for store in chosen:
+            try:
+                store.consume(approval)
+            except UsedStoreError as exc:
+                raise SpendError(exc.reason)
+            except TaintError as exc:
+                raise SpendError(exc.reason)
 
-    def commit(self, approval, amount, currency, now, policy):
+    def release(self, approval_id):
+        """Drop a hold that was not committed. A missing hold is a no-op.
+
+        The last hold releases the OS file lock.
+        """
+        self._begin()
+        try:
+            self._held.pop(approval_id, None)
+        finally:
+            self._end()
+
+    def commit(self, approval, amount, currency, now, policy, used_store=None):
         """Append the held spend and mark the approval spent.
 
-        A failure before the append leaves the approval unspent. The caller
-        releases the hold. This does not clear a spend that was appended.
+        The ledger is read again under the OS file lock taken by reserve.
+        used_store, or the store passed to this ledger, is recorded before
+        the append. A failure before the append leaves the approval unspent.
+        The caller releases the hold. This does not clear a spend that was
+        appended.
         """
-        with self._lock:
+        self._begin()
+        try:
             approval_id = getattr(approval, "id", None)
             if self._held.get(approval_id) != amount:
                 raise SpendError(SPEND_LEDGER_BROKEN)
@@ -605,6 +766,7 @@ class SpendLedger:
             if reason is not None:
                 extra = {"cap": cap} if cap else None
                 raise SpendError(reason, extra)
+            self._consume_stores(approval, used_store)
             entries = committed
             prev = entries[-1]["hash"] if entries else GENESIS
             body = {
@@ -618,9 +780,10 @@ class SpendLedger:
             }
             body["hash"] = _digest(body)
             line = json.dumps(body, sort_keys=True) + "\n"
-            with open(self._path, "a", encoding="utf-8") as handle:
-                handle.write(line)
+            self._append_line(line)
             self._seen = body["hash"]
             del self._held[approval_id]
             approval.spent = True
             return body
+        finally:
+            self._end()

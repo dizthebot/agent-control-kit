@@ -148,6 +148,21 @@ python3 -I -S vectors/revocation/run_vectors.py
 
 The revocation record is one file. The lock is inside this process, and a copy on another machine is not this record. Multi-host distribution is not covered. The host cutoff line lives in that gate's failure log.
 
+## Single use
+
+An approval is at-most-once per approval. The `spent` flag is on the approval object, so a second controller or another process can hold a copy whose flag is still false. When a used-approval store is attached, `Controller.execute` (including the legacy path), the egress gate, and `SpendLedger.commit` record the approval id in one shared append-only file before the effect. The file is hash-chained. A second consumer is `APPROVAL_ALREADY_USED`. That denial does not mark the approval spent and does not append. No store means the previous behavior: cross-process single use is not guaranteed.
+
+`SpendLedger.reserve` and `commit` hold an exclusive OS file lock from the balance read through the append, and the ledger is read again under that lock. The lock is on the data file, so a symlink or a hardlink is the same lock. Processes that share the file cannot commit more than the cap. The lock is same-host. It is not a lock on a network filesystem. Changing the approval object inside this process is out of scope. Two ledgers on the same path in one thread wait until the first releases. `lock_timeout` makes that wait fail closed.
+
+The store and the ledger expose a head hash. A witness records those hashes and compares them later. Truncation or rollback fails closed with `STORE_INVALID` or `LEDGER_INVALID`.
+
+```sh
+python3 -I -S run_single_use.py
+python3 -I -S vectors/single-use/run_vectors.py
+```
+
+`run_single_use.py` runs 29 checks, including two processes on one approval, 30 repeats of four processes reserving 60 against a cap of 100, eight processes opening the store or the ledger through a symlink or a hardlink, and 50 repeats of a replaced file while a reservation is held. The vector run recomputes 19 published decisions. See [docs/SINGLE_USE.md](docs/SINGLE_USE.md). These checks are not a measurement of a deployed assistant.
+
 ## Integrity
 
 `sha256sum -c SHA256SUMS`

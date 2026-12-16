@@ -1,0 +1,178 @@
+{
+  "cases": [
+    {
+      "head": "a91774759836f56a42af6e474a2eed1192925d40bc7e14e11f76d5560b20299d",
+      "id": "SU-01",
+      "note": "A second controller object is denied and the approval is not spent.",
+      "op": "second_object",
+      "reason": "APPROVAL_ALREADY_USED",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "head": "523a92c59f6864af43492bb23ec204571c6a876394fdc27453420d0b42aca1bd",
+      "id": "SU-02",
+      "note": "The legacy execute path records the approval, and a replay is denied.",
+      "op": "legacy_second",
+      "reason": "APPROVAL_ALREADY_USED",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "head": "7b2f418177ab3d987e7fa5e64c23da05621d6bccd0fcbec9574e345d6b255d28",
+      "id": "SU-03",
+      "note": "A different approval id still runs.",
+      "op": "other_id",
+      "reason": null,
+      "spent": true,
+      "verdict": "allow"
+    },
+    {
+      "head": "92004e9c98e2c661ba1392e48b28d75691ef90f6bde9292cb4ca2bd2b2d8800b",
+      "id": "SU-04",
+      "note": "A reused nonce is denied and the approval is not spent.",
+      "op": "nonce",
+      "reason": "APPROVAL_ALREADY_USED",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "head": "d7d4f8899dfb28014d83a3aff175f567bdc4dcd82140225f9b3c977e8f5dab51",
+      "id": "SU-05",
+      "note": "A second egress gate is denied and the approval is not spent.",
+      "op": "egress_second",
+      "reason": "APPROVAL_ALREADY_USED",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "head": "0c93a7a1bb69ac97f8f943fbaf3d392ee1e59fd4a866601301fb6bd711e9beec",
+      "id": "SU-06",
+      "note": "A second ledger commit is denied before append and is not spent.",
+      "op": "spend_second",
+      "reason": "APPROVAL_ALREADY_USED",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "head": "7929aa7cc6c2b6af728cdfc4ead9ec2777a92a37b5c478c79b73e55f033c3da0",
+      "id": "SU-07",
+      "note": "A cap denial does not record the approval and leaves spent false.",
+      "op": "cap_denial",
+      "reason": "SPEND_CAP_EXCEEDED",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "head": null,
+      "id": "SU-08",
+      "note": "A tampered store fails closed and leaves spent false.",
+      "op": "tamper",
+      "reason": "STORE_INVALID",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "head": null,
+      "id": "SU-09",
+      "note": "Truncating the store fails closed.",
+      "op": "truncate",
+      "reason": "STORE_INVALID",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "head": null,
+      "id": "SU-10",
+      "note": "Rolling the store back to a valid prefix fails the witness closed.",
+      "op": "store_rollback",
+      "reason": "STORE_INVALID",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "head": null,
+      "id": "SU-11",
+      "note": "Rolling the ledger back to a valid prefix fails the witness closed.",
+      "op": "ledger_rollback",
+      "reason": "LEDGER_INVALID",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "head": null,
+      "id": "SU-12",
+      "note": "A garbage ledger fails the witness closed and does not spend.",
+      "op": "ledger_garbage",
+      "reason": "LEDGER_INVALID",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "head": null,
+      "id": "SU-13",
+      "note": "Without a store, a second object can run the same approval id.",
+      "op": "no_store",
+      "reason": null,
+      "spent": true,
+      "verdict": "allow"
+    },
+    {
+      "head": "733d8801e942480a123f424cbb7cfac230c32a9f19b508d5ffa07dee09492a65",
+      "id": "SU-14",
+      "note": "edit and delete on the store are refused.",
+      "op": "append_only",
+      "reason": "USED_STORE_IS_APPEND_ONLY",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "head": null,
+      "id": "SU-15",
+      "note": "A tainted approval id writes nothing and leaves spent false.",
+      "op": "tainted_id",
+      "reason": "TAINT_NOT_AUTHORITY",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "head": null,
+      "id": "SU-16",
+      "note": "The nine-line summary and the spend example keep their hashes.",
+      "op": "anchors",
+      "reason": null,
+      "spent": false,
+      "verdict": "allow"
+    },
+    {
+      "head": "98e0627a0ade691c380953e69943b98fe59ef9e98f392e0b3dc4280d0d8c4f76",
+      "id": "SU-17",
+      "note": "A symlink to the store is the same file, and a replay is denied.",
+      "op": "symlink",
+      "reason": "APPROVAL_ALREADY_USED",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "head": "3aac9d0824613afe8b9628303362e4986e513b7029ae8e3138934410cef818cf",
+      "id": "SU-18",
+      "note": "Replacing the store while it is locked fails closed and writes nothing.",
+      "op": "replace_store",
+      "reason": "STORE_INVALID",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "head": "5169783e564f2103c8d27bedd1ac94abc43fdf20019fbb2f7b2a74348609b550",
+      "id": "SU-19",
+      "note": "Replacing the ledger while a reservation is held fails closed and writes nothing.",
+      "op": "replace_ledger",
+      "reason": "SPEND_LEDGER_BROKEN",
+      "spent": false,
+      "verdict": "deny"
+    }
+  ],
+  "nine_line_sha256": "ebfa4ce5beb6564a7ce50848550a351e5f1388bd39e5c9361ca846db07a72b81",
+  "profile": "single-use/1",
+  "spend_example_sha256": "e8415479c095d012e266a45d1f80506c00e7f4dd40c445d1a7dcf5fec3ab331a"
+}
