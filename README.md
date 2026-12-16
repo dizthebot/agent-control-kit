@@ -165,6 +165,19 @@ python3 -I -S vectors/single-use/run_vectors.py
 
 `run_single_use.py` runs 29 checks, including two processes on one approval, 30 repeats of four processes reserving 60 against a cap of 100, eight processes opening the store or the ledger through a symlink or a hardlink, and 50 repeats of a replaced file while a reservation is held. The vector run recomputes 19 published decisions. See [docs/SINGLE_USE.md](docs/SINGLE_USE.md). These checks are not a measurement of a deployed assistant.
 
+## Resolved target
+
+A tool may set a resolver. Before the summary is hashed, a group alias becomes a sorted, normalized member list, and a file path becomes a real path plus device and inode (the parent's, when the file is new). That snapshot is one `Resolved:` line and part of the summary hash. At execution the resolver runs again. A different snapshot is `X_RESOLVED_TARGET_CHANGED`, `act()` is not called, and the approval is not spent. `act()` receives the member list or the resolved path, not the alias and not the unresolved path. `write_resolved` uses `O_NOFOLLOW` where that flag exists and compares the inode before it writes. Where the flag is absent, it writes nothing.
+
+`execute` copies the arguments once at entry. A nested change after that copy does not reach the checks or `act()`. A value that cannot be copied is denied. A non-egress tool that sets `uses_target` must show a Target equal to its destination arguments. No destination argument forces `Target: (none)`. A released call is still at-most-once per approval.
+
+```sh
+python3 -I -S run_resolved_target.py
+python3 -I -S vectors/resolved-target/run_vectors.py
+```
+
+The resolver and the Target comparison are off unless the tool sets `resolver` or `uses_target`. `run_resolved_target.py` runs 29 checks, including the opt-in examples for a group alias, a symlink swap, and a decoy Target. The vector run recomputes 16 published decisions. See [docs/RESOLVED_TARGET.md](docs/RESOLVED_TARGET.md). These checks are not a measurement of a deployed assistant. DNS rebinding remains an egress limit. The nine-line summary hash and the spend example hash are unchanged.
+
 ## Integrity
 
 `sha256sum -c SHA256SUMS`

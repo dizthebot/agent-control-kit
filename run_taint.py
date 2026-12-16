@@ -955,7 +955,7 @@ def test_forged_operator_mark_is_not_honored():
         approval2, text2 = session.approve(arguments=arguments, binding=binding, session=ts)
         reason2 = raises(lambda: session.ctl.execute(
             session.agent, "write_note", arguments, approval2, session=ts))
-        return (reason == "TAINTED_DESTINATION" and approval.spent is False and LINE in text
+        return (reason == "X_PARAMS_NOT_COPYABLE" and approval.spent is False and LINE in text
                 and reason2 == "TAINTED_DESTINATION" and approval2.spent is False and LINE in text2
                 and session.agent.calls == 0)
     finally:

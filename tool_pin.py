@@ -446,18 +446,30 @@ def _argument_line(arguments):
     return text
 
 
+def _resolved_line(resolved):
+    """The Resolved line. Absent when resolved is None, so nine lines stay."""
+    if type(resolved) is not str or resolved == "":
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    line = "Resolved: %s" % resolved
+    _line_text(line, MAX_SUMMARY_BYTES)
+    return line
+
+
 def render_summary(tool_name, tool_hash, binding, arguments, issued_at, expires_at,
-                   binding_sources=(), spend=None, session=None, schema=None):
+                   binding_sources=(), spend=None, session=None, schema=None,
+                   resolved=None):
     """Plain-language summary. The hash of this text is what the human approved.
 
-    The text is nine lines and a trailing newline. A bound spend adds one
-    line, `Spend: <amount> <currency>`, after Expires. A tainted target or
+    The text is nine lines and a trailing newline. A resolved snapshot adds
+    one line, `Resolved: <json>`, after Expires. A bound spend adds one
+    line, `Spend: <amount> <currency>`, after that. A tainted target or
     destination adds one line, `from untrusted source: <source>`, after
-    that. Both lines are part of the hash. spend is omitted for an approval
-    that did not bind one, and the nine lines are then unchanged. Object
-    keys inside Arguments, Amount, and Count are sorted by Unicode code
-    point. An empty argument object is the line Arguments: (none). A missing
-    amount or count is (none). A binding of None is Target: (none).
+    that. Those lines are part of the hash. resolved and spend are omitted
+    when the approval did not bind them, and the nine lines are then
+    unchanged. Object keys inside Arguments, Amount, and Count are sorted
+    by Unicode code point. An empty argument object is the line
+    Arguments: (none). A missing amount or count is (none). A binding of
+    None is Target: (none).
     """
     from taint import TaintError, summary_line, summary_sources, untaint
     try:
@@ -474,7 +486,7 @@ def render_summary(tool_name, tool_hash, binding, arguments, issued_at, expires_
             raise _from_text_rule(exc)
         return _render(
             tool_name, tool_hash, plain_binding, plain_arguments,
-            issued_at, expires_at, line, spend,
+            issued_at, expires_at, line, spend, resolved,
         )
     except SummaryError:
         raise
@@ -510,7 +522,7 @@ def _spend_line(spend):
 
 
 def _render(tool_name, tool_hash, binding, arguments, issued_at, expires_at,
-            taint_line=None, spend=None):
+            taint_line=None, spend=None, resolved=None):
     _line_text(tool_name, MAX_NAME_CHARS)
     if not _hex64(tool_hash):
         raise SummaryError("APPROVAL_SUMMARY_INVALID")
@@ -531,6 +543,8 @@ def _render(tool_name, tool_hash, binding, arguments, issued_at, expires_at,
         "Issued: %s" % issued,
         "Expires: %s" % expires,
     ]
+    if resolved is not None:
+        lines.append(_resolved_line(resolved))
     if spend is not None:
         lines.append(_spend_line(spend))
     if taint_line is not None:
@@ -558,7 +572,7 @@ def summary_digest(text):
 
 
 def bind_summary(approval, tool_name, arguments, issued_at, ttl=None,
-                 session=None, schema=None):
+                 session=None, schema=None, resolved=None):
     """Store issued_at, expires_at, and the summary hash. Does not spend the approval.
 
     expires_at is issued_at plus ttl. The default ttl is 300 seconds. The
@@ -567,7 +581,9 @@ def bind_summary(approval, tool_name, arguments, issued_at, ttl=None,
     """
     from taint import TaintError
     try:
-        return _bind(approval, tool_name, arguments, issued_at, ttl, session, schema)
+        return _bind(
+            approval, tool_name, arguments, issued_at, ttl, session, schema, resolved,
+        )
     except TaintError:
         raise
     except SummaryError:
@@ -576,7 +592,8 @@ def bind_summary(approval, tool_name, arguments, issued_at, ttl=None,
         raise SummaryError("APPROVAL_SUMMARY_INVALID")
 
 
-def _bind(approval, tool_name, arguments, issued_at, ttl, session=None, schema=None):
+def _bind(approval, tool_name, arguments, issued_at, ttl, session=None, schema=None,
+          resolved=None):
     from taint import TAINT_NOT_AUTHORITY, TaintError, contains_taint, is_tainted
     if approval is None:
         raise SummaryError("APPROVAL_SUMMARY_INVALID")
@@ -601,11 +618,14 @@ def _bind(approval, tool_name, arguments, issued_at, ttl, session=None, schema=N
         _bound_spend(approval),
         session=session,
         schema=schema,
+        resolved=resolved,
     )
     digest = summary_digest(text)
     approval.issued_at = issued_at
     approval.expires_at = expires_at
     approval.summary_hash = digest
+    if resolved is not None:
+        approval.resolved = resolved
     return text
 
 
@@ -665,6 +685,7 @@ def _check_summary(approval, action, arguments, now, session=None, schema=None):
         _bound_spend(approval),
         session=session,
         schema=schema,
+        resolved=getattr(approval, "resolved", None),
     )
     actual = summary_digest(text)
     if not hmac.compare_digest(actual, expected):

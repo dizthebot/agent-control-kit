@@ -1172,12 +1172,56 @@ def _peel_last_word(word):
     return forms
 
 
+# Whole-word roles added after the short list. They are not suffixes.
+# hostname covers hostnames after one plural peel. dst and ip cover IPs.
+_EXTRA_EXACT_ROLES = frozenset(("hostname", "dst", "ip"))
+# A role that is not the last word still counts when every word after it
+# is a role or one of these collectors. addressBookVersion, channelSurfing,
+# and ccTLD are not in that shape. number/no/user/port keep phoneNumber,
+# phoneNos, toUsers, and dstPort. value is not in this set: it counts only
+# after url, so URLValue matches and toValue does not.
+_TRAILER_WORDS = frozenset((
+    "list", "ids", "addrs",
+    "number", "numbers", "no", "nos", "user", "users", "port",
+))
+
+
 def _form_is_role(form):
     if not form or form in _PEEL_TOKEN_SET or form == "tos":
         return False
-    if form in _SHORT_DESTINATION_WORDS or form in _NORMALIZED_DESTINATION_KEYS:
+    if form in _SHORT_DESTINATION_WORDS or form in _EXTRA_EXACT_ROLES:
+        return True
+    if form in _NORMALIZED_DESTINATION_KEYS:
         return True
     return form in _LONG_EXACT
+
+
+def _word_is_role(word):
+    return any(_form_is_role(form) for form in _peel_last_word(word))
+
+
+def _url_value(words):
+    """value is a trailer only after url, so URLValue matches and toValue does not."""
+    if len(words) < 2 or words[-1] != "value":
+        return False
+    return any(form == "url" for form in _peel_last_word(words[-2]))
+
+
+def _suffix_has_role(words):
+    """True when a suffix is roles and trailers and contains one role.
+
+    Walks from the right and stops at the first word that is neither.
+    One pass, so a long key stays linear in its length.
+    """
+    seen = False
+    for word in reversed(words):
+        if word in _TRAILER_WORDS:
+            continue
+        if _word_is_role(word):
+            seen = True
+            continue
+        break
+    return seen
 
 
 def _long_suffix_at_boundary(flat, words):
@@ -1205,12 +1249,21 @@ def is_destination_name(key, session=None):
     A key longer than the approval-summary key cap is a destination and is
     not peeled. Otherwise: NFKC, casefold, then words. A long role matches
     at a word boundary or after callback, webhook, reply, send, or mail.
-    to, cc, bcc, and host match as a whole word. host as the first word
-    matches only when that word is host. The last word is peeled once, at
-    most three endings: a plural s, es after ss, x, or sh, list, ids,
-    addrs, or digits. tos is not a destination. While a session is tainted,
-    a key that still contains a non-ASCII character is a destination. name
-    is not. The match is a heuristic. x-destination is the exact mechanism.
+    to, cc, bcc, host, dst, and ip match as a whole word. host as the first
+    word matches only when that word is host. hostname matches as a word,
+    and hostnames peels to it. The last word is peeled once, at most three
+    endings: a plural s, es after ss, x, or sh, list, ids, addrs, or digits.
+    A role that is not last still matches when every word after it is a
+    role or list, ids, addrs, number, numbers, no, nos, user, users, or
+    port. That is how addressesList, phoneNumber, phoneNos, toUsers, and
+    dstPort match. value counts only after url, so URLValue matches and
+    toValue, ccValue, and channelValue do not. A joined form that starts
+    with ipv4 or ipv6 matches, which covers ip_v4, IPv4, and ipv6Address.
+    ccTLD, addressBookVersion, channelSurfing, urlPath, webhookSecret,
+    recipientName, emailSubject, and linkText do not. tos, IDs, and
+    hostsFileVersion do not. While a session is tainted, a key that still
+    contains a non-ASCII character is a destination. name is not. The match
+    is a heuristic. x-destination is the exact mechanism.
     """
     text = _key_text(key)
     if text is None:
@@ -1226,12 +1279,12 @@ def is_destination_name(key, session=None):
         return False
     if words[0] == "host":
         return True
-    if any(_form_is_role(form) for form in _peel_last_word(words[-1])):
+    flat = "".join(words)
+    if flat.startswith("ipv4") or flat.startswith("ipv6"):
         return True
-    for word in words[:-1]:
-        if _form_is_role(word):
-            return True
-    if _long_suffix_at_boundary("".join(words), words):
+    if _suffix_has_role(words) or _url_value(words):
+        return True
+    if _long_suffix_at_boundary(flat, words):
         return True
     return False
 
@@ -1414,12 +1467,83 @@ def _walk_destinations(value, inherited, found, depth, session, paths, path):
             _walk_destinations(item, labels, found, depth + 1, session, paths, star)
 
 
+def _plain_leaf(value):
+    plain = untaint(value)
+    if isinstance(plain, str) and type(plain) is not str:
+        plain = plain_str(plain)
+    return plain
+
+
+def _collect_destination_entries(value, paths, path, found, depth):
+    if depth > DEPTH_LIMIT:
+        return
+    inner = value.value if isinstance(value, Tainted) else value
+    if isinstance(inner, str) and type(inner) is not str:
+        inner = plain_str(inner)
+    if type(inner) is dict:
+        for key, item in inner.items():
+            norm = normalize_argument_key(key)
+            child = path + (norm,) if norm else path
+            if child and (is_destination_name(key) or child in paths):
+                found.append((child, _plain_leaf(item)))
+            _collect_destination_entries(item, paths, child, found, depth + 1)
+        return
+    if type(inner) is list or type(inner) is tuple:
+        star = path + ("*",)
+        for index, item in enumerate(inner):
+            if star in paths:
+                found.append((star + (str(index),), _plain_leaf(item)))
+            _collect_destination_entries(item, paths, star, found, depth + 1)
+
+
+def destination_argument_values(arguments, schema=None):
+    """(path, plain value) pairs for destination arguments.
+
+    A path is the normalized key segments. '*' is one array item, then
+    the index. A destination name and an x-destination path both count.
+    The list is empty when nothing matches. Callers compare a binding to
+    normalized_destination_value.
+    """
+    found = []
+    paths = _destination_paths(schema)
+    _collect_destination_entries(arguments, paths, (), found, 0)
+    return found
+
+
+def normalized_destination_value(arguments, schema=None):
+    """The text a non-egress Target binding must equal, or None.
+
+    None means the call has no destination argument. One string value is
+    that string. Any other shape is canonical JSON of {path: value} with
+    keys sorted. Two entries that share a path are refused.
+    """
+    entries = destination_argument_values(arguments, schema)
+    if not entries:
+        return None
+    if len(entries) == 1 and type(entries[0][1]) is str:
+        return entries[0][1]
+    obj = {}
+    for path, plain in entries:
+        key = ".".join(path)
+        if key in obj:
+            raise TaintError(X_DESTINATION_INVALID)
+        obj[key] = plain
+    try:
+        return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    except (TypeError, ValueError):
+        raise TaintError(X_DESTINATION_INVALID)
+
+
 def destination_sources(value, schema=None, session=None):
     """Sources on destination fields, including fields under a tainted parent.
 
     Names are matched after NFKC and casefold, with non-letters removed.
-    A long role such as url or email may be a suffix. to, cc, bcc, and
-    host match only as the whole last word. Schema paths with
+    A long role such as url or email may be a suffix. to, cc, bcc, host,
+    dst, and ip match as a whole word. hostname matches as a word. A role
+    that is not last matches when the words after it are roles or the
+    collectors list, ids, addrs, number, numbers, no, nos, user, users,
+    and port. value counts only after url. A joined form that starts with
+    ipv4 or ipv6 is a destination. Schema paths with
     x-destination true count too. When session has seen a tainted read, a
     destination that is not operator input for that session contributes
     the session sources. A key that still has a non-ASCII character does

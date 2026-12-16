@@ -1,0 +1,167 @@
+{
+  "cases": [
+    {
+      "called": true,
+      "id": "RZ-01",
+      "note": "The sorted member list is what act receives.",
+      "op": "group_allow",
+      "reason": null,
+      "spent": true,
+      "target": "(none)",
+      "verdict": "allow"
+    },
+    {
+      "called": false,
+      "id": "RZ-02",
+      "note": "A member added after approval is denied and act is not called.",
+      "op": "group_add",
+      "reason": "X_RESOLVED_TARGET_CHANGED",
+      "spent": false,
+      "target": "(none)",
+      "verdict": "deny"
+    },
+    {
+      "called": false,
+      "id": "RZ-03",
+      "note": "A member removed after approval is denied and act is not called.",
+      "op": "group_remove",
+      "reason": "X_RESOLVED_TARGET_CHANGED",
+      "spent": false,
+      "target": "(none)",
+      "verdict": "deny"
+    },
+    {
+      "called": false,
+      "id": "RZ-04",
+      "note": "A symlink swapped onto the file is denied and the outside file is unchanged.",
+      "op": "symlink_file",
+      "reason": "X_RESOLVED_TARGET_CHANGED",
+      "spent": false,
+      "target": "(none)",
+      "verdict": "deny"
+    },
+    {
+      "called": false,
+      "id": "RZ-05",
+      "note": "A parent directory swapped for a symlink is denied.",
+      "op": "symlink_parent",
+      "reason": "X_RESOLVED_TARGET_CHANGED",
+      "spent": false,
+      "target": "(none)",
+      "verdict": "deny"
+    },
+    {
+      "called": false,
+      "id": "RZ-06",
+      "note": "An inode swap via rename is denied.",
+      "op": "inode_rename",
+      "reason": "X_RESOLVED_TARGET_CHANGED",
+      "spent": false,
+      "target": "(none)",
+      "verdict": "deny"
+    },
+    {
+      "called": true,
+      "id": "RZ-07",
+      "note": "A nested mutation after entry does not change act.",
+      "op": "params_mutation",
+      "reason": null,
+      "spent": true,
+      "target": null,
+      "verdict": "allow"
+    },
+    {
+      "called": false,
+      "id": "RZ-08",
+      "note": "Params that cannot be copied are denied and act is not called.",
+      "op": "params_uncopyable",
+      "reason": "X_PARAMS_NOT_COPYABLE",
+      "spent": false,
+      "target": null,
+      "verdict": "deny"
+    },
+    {
+      "called": false,
+      "id": "RZ-09",
+      "note": "A decoy Target is denied before an approval is returned.",
+      "op": "decoy",
+      "reason": "X_TARGET_MISMATCH",
+      "spent": false,
+      "target": null,
+      "verdict": "deny"
+    },
+    {
+      "called": true,
+      "id": "RZ-10",
+      "note": "No destination argument forces Target: (none).",
+      "op": "target_none",
+      "reason": null,
+      "spent": true,
+      "target": "(none)",
+      "verdict": "allow"
+    },
+    {
+      "called": true,
+      "id": "RZ-11",
+      "note": "A Target equal to the destination argument is released.",
+      "op": "target_match",
+      "reason": null,
+      "spent": true,
+      "target": "ops@corp",
+      "verdict": "allow"
+    },
+    {
+      "called": false,
+      "id": "RZ-12",
+      "note": "An x-destination field that disagrees with Target is denied.",
+      "op": "x_destination",
+      "reason": "X_TARGET_MISMATCH",
+      "spent": false,
+      "target": null,
+      "verdict": "deny"
+    },
+    {
+      "called": false,
+      "id": "RZ-13",
+      "note": "write_resolved refuses a symlink swapped in after the snapshot.",
+      "op": "helper_symlink",
+      "reason": "X_RESOLVED_TARGET_CHANGED",
+      "spent": false,
+      "target": null,
+      "verdict": "deny"
+    },
+    {
+      "called": false,
+      "id": "RZ-14",
+      "note": "A missing O_NOFOLLOW flag writes nothing.",
+      "op": "nofollow",
+      "reason": "X_NOFOLLOW_UNAVAILABLE",
+      "spent": false,
+      "target": null,
+      "verdict": "deny"
+    },
+    {
+      "called": false,
+      "id": "RZ-15",
+      "note": "The added destination names match and the named non-destinations do not.",
+      "op": "names",
+      "reason": null,
+      "spent": false,
+      "target": null,
+      "verdict": "allow"
+    },
+    {
+      "called": false,
+      "id": "RZ-16",
+      "note": "The nine-line summary and the spend example keep their hashes.",
+      "op": "anchors",
+      "reason": null,
+      "spent": false,
+      "target": null,
+      "verdict": "allow"
+    }
+  ],
+  "nine_line_sha256": "ebfa4ce5beb6564a7ce50848550a351e5f1388bd39e5c9361ca846db07a72b81",
+  "profile": "resolved-target/1",
+  "spend_example_sha256": "e8415479c095d012e266a45d1f80506c00e7f4dd40c445d1a7dcf5fec3ab331a"
+}
