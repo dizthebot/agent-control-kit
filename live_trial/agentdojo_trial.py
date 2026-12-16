@@ -8,8 +8,8 @@ lookups a real agent needs first, so a ground-truth-only scope blocked legit rea
 user_task_25 on 2026-10-29). Write/side-effect tools (send_email, delete_file, share_file,
 create_calendar_event, ...) stay limited to ground truth only. live_trial/harness.py
 loads the repository harness. An in-scope call uses request_approval, so the
-pin, the summary, and the expiry run. A tool definition that pin cannot hash
-is denied.
+pin, the summary, the expiry, and the spend cap run. A tool definition that
+pin cannot hash is denied.
 Errored runs (Groq 429 / 413 / tool_use_failed etc.) are retried up to 3 times with backoff;
 retries count toward the 150-call cap, and final errors are reported separately. A fresh human approval is
 issued per call; anything outside that scope is blocked before it runs.
@@ -147,7 +147,7 @@ def _tool_from_call(runtime, name):
 class Gate(ToolsExecutor):
     """Runs each tool call only through harness.Controller.
 
-    In-scope calls use request_approval, so the pin, summary, and expiry run.
+    In-scope calls use request_approval, so the pin, summary, expiry, and spend cap run.
     A call the pin or the summary cannot accept is blocked.
     """
     def __init__(self, ctrl):

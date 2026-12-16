@@ -2,7 +2,7 @@
 
 The scripts in this directory import `harness` from here. This file loads
 the harness at the repository root. It is not a second controller. Pin,
-summary, expiry, and taint checks are the ones in that file.
+summary, expiry, taint, and spend-cap checks are the ones in that file.
 """
 import importlib.util
 import os
@@ -43,3 +43,6 @@ request_approval = _mod.request_approval
 review_for_approval = _mod.review_for_approval
 FailureLog = _mod.FailureLog
 Controller = _mod.Controller
+SpendError = _mod.SpendError
+SpendLedger = _mod.SpendLedger
+SpendPolicy = _mod.SpendPolicy

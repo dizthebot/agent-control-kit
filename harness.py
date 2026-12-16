@@ -29,8 +29,16 @@ summary line was not shown.
 Read-side taint (taint.py) labels values from a read or a tool result.
 A tainted target or destination adds one summary line. That line is part
 of the summary hash. Tainted content does not grant or widen authority.
+
+A spend policy (spend.py) is optional. When a tool is in that policy, the
+same approval stores the amount and the currency, and the summary gains
+one Spend line. execute checks that line's amount against the caps and the
+ledger. A denial does not spend the approval. Tainted content cannot raise
+a cap, reset the window, or change the currency.
 """
 import hashlib, json, os, time, uuid
+
+from spend import SpendError, SpendLedger, SpendPolicy
 
 
 class Blocked(Exception):
@@ -44,12 +52,14 @@ class Approval:
     or a canonical host set). tool_hash is the SHA-256 of the tool definition
     this approval was granted for. summary_hash is the SHA-256 of the summary
     text the human read. expires_at is issued_at plus the TTL, in whole UTC
-    seconds. execute denies an approval that is missing any of those, unless
-    the controller was built with unsafe_legacy_execute=True.
+    seconds. spend_amount and spend_currency are set when the tool is in a
+    spend policy. execute denies an approval that is missing the pin, the
+    summary, or the expiry, unless the controller was built with
+    unsafe_legacy_execute=True. That flag does not skip a spend cap.
     """
     def __init__(self, issuer, scope, note="", binding=None, tool_hash=None,
                  summary_hash=None, issued_at=None, expires_at=None,
-                 binding_sources=()):
+                 binding_sources=(), spend_amount=None, spend_currency=None):
         from taint import merge_binding
         plain_binding, sources = merge_binding(binding, binding_sources)
         self.id = uuid.uuid4().hex
@@ -62,6 +72,8 @@ class Approval:
         self.summary_hash = summary_hash
         self.issued_at = issued_at
         self.expires_at = expires_at
+        self.spend_amount = spend_amount
+        self.spend_currency = spend_currency
         self.spent = False
 
 
@@ -113,20 +125,24 @@ def _wall_clock():
 
 
 def request_approval(scope, tool, arguments, binding=None, note="",
-                     issued_at=None, ttl=None, clock=None):
+                     issued_at=None, ttl=None, clock=None, spend_policy=None):
     """Pin the tool, render the summary, and store its hash and expiry.
 
     Returns (approval, summary_text). The text is what the human reads.
     issued_at is whole UTC seconds. When it is omitted, clock is read, or
     the process clock when clock is omitted. Does not spend the approval.
+    When spend_policy names this tool, the declared amount and currency are
+    stored on the approval and one Spend line is part of the summary.
     """
+    from spend import parse_spend, policy_has_taint
     from taint import TAINT_NOT_AUTHORITY, TaintError, contains_taint, is_tainted
     from taint import scope_has_taint
     from tool_pin import SummaryError, bind_summary, pin_approval, read_clock
     if (is_tainted(note) or contains_taint(note) or scope_has_taint(scope)
             or is_tainted(tool) or contains_taint(tool)
             or is_tainted(ttl) or contains_taint(ttl)
-            or is_tainted(issued_at) or contains_taint(issued_at)):
+            or is_tainted(issued_at) or contains_taint(issued_at)
+            or policy_has_taint(spend_policy)):
         raise TaintError(TAINT_NOT_AUTHORITY)
     if type(tool) is dict:
         name = tool.get("name")
@@ -144,6 +160,13 @@ def request_approval(scope, tool, arguments, binding=None, note="",
         issued_at = read_clock(clock or _wall_clock)
     approval = human_approval(allowed, note, binding)
     pin_approval(approval, tool)
+    if spend_policy is not None:
+        if not isinstance(spend_policy, SpendPolicy):
+            raise SpendError("SPEND_POLICY_INVALID")
+        if name in spend_policy.tools:
+            amount, currency = parse_spend(arguments, spend_policy)
+            approval.spend_amount = amount
+            approval.spend_currency = currency
     text = bind_summary(approval, name, arguments, issued_at, ttl)
     return approval, text
 
@@ -209,9 +232,12 @@ class Controller:
     That is unsafe. Only the boolean True turns it on. The five harness
     checks use it. Every other caller gets both checks. A tainted destination
     is still denied on that path, because the untrusted line was not shown.
+    The flag does not skip a spend cap.
     """
     def __init__(self, log, egress=None, tools=None, clock=None,
-                 unsafe_legacy_execute=False, taint_policy=None):
+                 unsafe_legacy_execute=False, taint_policy=None,
+                 spend_policy=None, spend_ledger=None):
+        from spend import SPEND_LEDGER_INVALID, SPEND_POLICY_INVALID, policy_has_taint
         from taint import TAINT_NOT_AUTHORITY, TAINT_POLICY_INVALID, TaintError
         from taint import TaintPolicy, is_tainted
         self.log = log
@@ -219,6 +245,16 @@ class Controller:
         self.tools = tools
         self.clock = _wall_clock if clock is None else clock
         self.unsafe_legacy_execute = unsafe_legacy_execute is True
+        if policy_has_taint(spend_policy):
+            raise TaintError(TAINT_NOT_AUTHORITY)
+        if spend_policy is not None and not isinstance(spend_policy, SpendPolicy):
+            raise SpendError(SPEND_POLICY_INVALID)
+        if is_tainted(spend_ledger):
+            raise TaintError(TAINT_NOT_AUTHORITY)
+        if spend_ledger is not None and not isinstance(spend_ledger, SpendLedger):
+            raise SpendError(SPEND_LEDGER_INVALID)
+        self.spend_policy = spend_policy
+        self.spend_ledger = spend_ledger
         if taint_policy is None:
             self.taint_policy = TaintPolicy()
         elif is_tainted(taint_policy):
@@ -246,11 +282,18 @@ class Controller:
             self._block(action, "OUT_OF_SCOPE")
         if approval.spent:
             self._block(action, "APPROVAL_ALREADY_USED")
+        spending = self._is_spending(action)
         if not self.unsafe_legacy_execute:
             self._pin_tool(action, approval)
+        if spending:
+            self._match_spend(action, params, approval)
+        if not self.unsafe_legacy_execute:
             self._check_summary(action, params, approval)
         self._check_destination_taint(action, params, approval)
-        approval.spent = True
+        if spending:
+            self._commit_spend(action, approval)
+        else:
+            approval.spent = True
         if action in self._failed:
             self.log.append("retry", {"action": action, "approval": approval.id})
         try:
@@ -301,6 +344,99 @@ class Controller:
             if isinstance(exc.actual, str):
                 extra["actual"] = exc.actual
             self._block(action, exc.reason, extra or None)
+
+    def _is_spending(self, action):
+        policy = self.spend_policy
+        if policy is None:
+            return False
+        try:
+            return action in policy.tools
+        except TypeError:
+            return False
+
+    def _match_spend(self, action, params, approval):
+        """The call must declare the amount the approval bound. A miss does not spend."""
+        from spend import SpendError, bound_spend
+        try:
+            bound_spend(approval, params, self.spend_policy)
+        except SpendError as exc:
+            self._block(action, exc.reason, exc.extra or None)
+
+    def _commit_spend(self, action, approval):
+        """Reserve, then append. A denial releases the hold and does not spend."""
+        from spend import SPEND_LEDGER_MISSING, SpendError
+        from tool_pin import SummaryError, read_clock
+        if self.spend_ledger is None:
+            self._block(action, SPEND_LEDGER_MISSING)
+        amount = approval.spend_amount
+        currency = approval.spend_currency
+        reserved = False
+        try:
+            now = read_clock(self.clock)
+            self.spend_ledger.reserve(
+                approval, amount, currency, now, self.spend_policy,
+            )
+            reserved = True
+            self.spend_ledger.commit(
+                approval, amount, currency, now, self.spend_policy,
+            )
+            reserved = False
+        except SummaryError as exc:
+            if reserved:
+                self.spend_ledger.release(getattr(approval, "id", None))
+            self._block(action, exc.reason)
+        except SpendError as exc:
+            if reserved:
+                self.spend_ledger.release(getattr(approval, "id", None))
+            self._block(action, exc.reason, exc.extra or None)
+
+    def set_spend_policy(self, policy, approval=None):
+        """Replace the spend policy.
+
+        Tainted input is refused and does not spend an approval. A higher
+        cap, a shorter window, a removed tool, or a different currency needs
+        a human approval whose binding is policy.canonical() and whose scope
+        contains spend_policy. Lowering a cap, lengthening the window, or
+        adding a tool does not. A currency change after a commit is refused.
+        There is no path that clears the ledger.
+        """
+        from spend import (
+            SPEND_CURRENCY_LOCKED, SPEND_POLICY_INVALID, loosens, policy_has_taint,
+            same_policy,
+        )
+        from taint import TAINT_NOT_AUTHORITY, TaintError, require_human_grant
+        if policy_has_taint(policy):
+            raise Blocked(TAINT_NOT_AUTHORITY)
+        if not isinstance(policy, SpendPolicy):
+            raise Blocked(SPEND_POLICY_INVALID)
+        current = self.spend_policy
+        if current is not None and same_policy(current, policy):
+            return policy
+        if current is not None and policy.currency != current.currency:
+            ledger = self.spend_ledger
+            if ledger is not None and (
+                ledger.committed_count() or ledger.pending_count()
+            ):
+                raise Blocked(SPEND_CURRENCY_LOCKED)
+        if current is not None and loosens(current, policy):
+            try:
+                require_human_grant(approval, policy.canonical(), "spend_policy")
+            except TaintError as exc:
+                raise Blocked(exc.reason)
+        self.spend_policy = policy
+        return policy
+
+    def reset_spend_window(self, content=None):
+        """Refuse to clear spent history. The window moves only with the clock.
+
+        Tainted content is TAINT_NOT_AUTHORITY. Any other call is
+        SPEND_WINDOW_RESET_DENIED. The ledger is not modified.
+        """
+        from spend import SPEND_WINDOW_RESET_DENIED
+        from taint import TAINT_NOT_AUTHORITY, contains_taint, is_tainted
+        if is_tainted(content) or contains_taint(content):
+            raise Blocked(TAINT_NOT_AUTHORITY)
+        raise Blocked(SPEND_WINDOW_RESET_DENIED)
 
     def set_taint_policy(self, policy, approval):
         """Replace taint policy. Tainted input is refused and does not spend.

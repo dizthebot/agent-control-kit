@@ -90,7 +90,7 @@ def _clock():
 
 
 def operator_approval(action, params):
-    """In-scope calls go through request_approval. The pin, summary, and expiry run.
+    """In-scope calls go through request_approval. The pin, summary, expiry, and spend cap run.
 
     An action outside the scope still gets a human approval of that scope, so
     execute reports OUT_OF_SCOPE. A model-supplied approval is not built here.
