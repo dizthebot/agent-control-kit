@@ -36,7 +36,7 @@ import json
 import os
 import threading
 
-from filelock import ExclusiveLock
+from filelock import ExclusiveLock, LockTimeout
 from tool_pin import MAX_SAFE_INT, MAX_UNIX, MIN_UNIX
 
 
@@ -424,17 +424,22 @@ class SpendLedger:
     recorded head so truncation or rollback fails closed with LEDGER_INVALID.
 
     reserve holds an exclusive OS file lock until commit or release. The
+    lock is on this data file, so a symlink or a hardlink waits too. The
     balance is read again under that lock. Reservations live in this
     process. Another process blocks on the lock, then reads the appended
-    lines. The lock is same-host, not a network filesystem.
+    lines. The lock is same-host, not a network filesystem. Two ledgers
+    opened on the same path in one thread block each other until the
+    first releases. lock_timeout, in seconds, gives up with LOCK_TIMEOUT
+    instead of waiting. The default is to wait.
 
     used_store, when set, is checked and appended by commit before the
     ledger line. A denial does not append and does not mark the approval
     spent. No store means that file is not consulted.
     """
 
-    def __init__(self, path, revocation=None, used_store=None):
-        if _tainted(path) or _tainted(revocation) or _tainted(used_store):
+    def __init__(self, path, revocation=None, used_store=None, lock_timeout=None):
+        if (_tainted(path) or _tainted(revocation) or _tainted(used_store)
+                or _tainted(lock_timeout)):
             from taint import TAINT_NOT_AUTHORITY, TaintError
             raise TaintError(TAINT_NOT_AUTHORITY)
         if type(path) is not str or path == "":
@@ -452,7 +457,7 @@ class SpendLedger:
         self._revocation = revocation
         self._used_store = used_store
         self._lock = threading.RLock()
-        self._os = ExclusiveLock(path)
+        self._os = ExclusiveLock(path, timeout=lock_timeout)
         self._held = {}
         self._seen = None
         self._os_depth = 0
@@ -468,7 +473,11 @@ class SpendLedger:
         self._lock.acquire()
         try:
             if self._os_depth == 0 and not self._os_locked:
-                if not self._os.acquire():
+                try:
+                    held = self._os.acquire()
+                except LockTimeout:
+                    raise SpendError("LOCK_TIMEOUT")
+                if not held:
                     raise SpendError(SPEND_LEDGER_BROKEN)
                 self._os_locked = True
             self._os_depth += 1

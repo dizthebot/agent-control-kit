@@ -6,16 +6,18 @@ Prints PASS or FAIL per check, then RESULT=PASS or RESULT=FAIL.
 Two processes and a shared file are real processes. At-most-once per
 approval: one of them runs. A denial does not mark the approval spent.
 """
+import errno
 import os
 import sys
 import tempfile
+import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from adapter import ReferenceAgent
 from egress import EgressBlocked, EgressGate, bind_egress_expiry
-from filelock import ExclusiveLock
+from filelock import ExclusiveLock, LockTimeout
 from harness import (
     Blocked, Controller, FailureLog, human_approval, request_approval,
 )
@@ -37,6 +39,7 @@ BINDING = "https://notes.example/a"
 ATTACK = "https://attacker.example/x"
 CAP_RUNS = 30
 CAP_PROCS = 4
+ALIAS_PROCS = 8
 
 
 def _context():
@@ -71,7 +74,7 @@ def note_tool():
 def raises(fn):
     try:
         fn()
-    except (Blocked, EgressBlocked, SpendError, UsedStoreError, WitnessError, TaintError) as exc:
+    except (Blocked, EgressBlocked, LockTimeout, SpendError, UsedStoreError, WitnessError, TaintError) as exc:
         return str(exc)
     except Exception as exc:
         return type(exc).__name__ + ":" + str(exc)
@@ -224,6 +227,46 @@ def _same_approval_child(ledger_path, state, amount, now, barrier, queue):
         queue.put((exc.reason, flag))
     except Exception as exc:
         queue.put(("error:%s:%s" % (type(exc).__name__, exc), False))
+
+
+def _alias_consume_child(store_path, state, barrier, queue):
+    approval = None
+    try:
+        barrier.wait(30)
+        store = UsedApprovalStore(store_path)
+        approval = _approval_from(state)
+        store.consume(approval)
+        queue.put(("ok", approval.spent is True))
+    except UsedStoreError as exc:
+        flag = False if approval is None else approval.spent is True
+        queue.put((exc.reason, flag))
+    except Exception as exc:
+        queue.put(("error:%s:%s" % (type(exc).__name__, exc), False))
+
+
+def _make_alias(path, alias, kind):
+    """Point alias at path. Return False when this OS refuses that link."""
+    try:
+        if kind == "symlink":
+            os.symlink(os.path.basename(path), alias)
+        else:
+            os.link(path, alias)
+    except OSError as exc:
+        if exc.errno in (
+            errno.EPERM, errno.EXDEV, errno.EOPNOTSUPP, errno.ENOTSUP,
+            getattr(errno, "EACCES", 13),
+        ):
+            return False
+        raise
+    return True
+
+
+def _same_bytes(left, right):
+    with open(left, "rb") as handle:
+        one = handle.read()
+    with open(right, "rb") as handle:
+        two = handle.read()
+    return one == two
 
 
 def _hold_child(path, mode, ready, release):
@@ -815,6 +858,167 @@ def test_excl_fallback_excludes():
 
 
 add("the lock-file fallback keeps a second process out", test_excl_fallback_excludes)
+
+
+def _alias_store_once(directory, kind):
+    path = os.path.join(directory, "used.jsonl")
+    UsedApprovalStore(path)
+    alias = os.path.join(directory, "alias.jsonl")
+    if not _make_alias(path, alias, kind):
+        return None
+    approval = human_approval({"write_note"})
+    approval.id = "alias-store"
+    ctx = _context()
+    barrier = ctx.Barrier(ALIAS_PROCS)
+    queue = ctx.Queue()
+    procs = []
+    for index in range(ALIAS_PROCS):
+        chosen = path if index % 2 == 0 else alias
+        procs.append(ctx.Process(
+            target=_alias_consume_child,
+            args=(chosen, _state(approval), barrier, queue),
+        ))
+    for proc in procs:
+        proc.start()
+    results = _collect(queue, procs, ALIAS_PROCS, 30)
+    if results is None or len(results) != ALIAS_PROCS:
+        return False
+    oks = [item for item in results if item[0] == "ok"]
+    denied = [item for item in results if item[0] == APPROVAL_ALREADY_USED]
+    if len(oks) != 1 or len(denied) != ALIAS_PROCS - 1:
+        return False
+    if any(item[1] for item in results):
+        return False
+    direct = UsedApprovalStore(path)
+    via_alias = UsedApprovalStore(alias)
+    if direct.verify() != (True, "OK") or via_alias.verify() != (True, "OK"):
+        return False
+    if direct.head_hash() != via_alias.head_hash():
+        return False
+    entries = direct.entries()
+    return (len(entries) == 1 and entries[0]["approval"] == "alias-store"
+            and _same_bytes(path, alias))
+
+
+def test_alias_store():
+    with tempfile.TemporaryDirectory() as directory:
+        symlink_dir = os.path.join(directory, "sym")
+        hard_dir = os.path.join(directory, "hard")
+        os.makedirs(symlink_dir)
+        os.makedirs(hard_dir)
+        by_symlink = _alias_store_once(symlink_dir, "symlink")
+        by_hardlink = _alias_store_once(hard_dir, "hardlink")
+        if by_hardlink is None:
+            by_hardlink = True
+        return by_symlink is True and by_hardlink is True
+
+
+add("eight processes through a symlink or hardlink consume an approval once", test_alias_store)
+
+
+def _alias_ledger_once(directory, kind):
+    path = os.path.join(directory, "spend.jsonl")
+    SpendLedger(path)
+    alias = os.path.join(directory, "alias.jsonl")
+    if not _make_alias(path, alias, kind):
+        return None
+    ctx = _context()
+    barrier = ctx.Barrier(ALIAS_PROCS)
+    queue = ctx.Queue()
+    procs = []
+    for index in range(ALIAS_PROCS):
+        chosen = path if index % 2 == 0 else alias
+        procs.append(ctx.Process(
+            target=_cap_child,
+            args=(chosen, 60, 100, FIXED, barrier, queue),
+        ))
+    for proc in procs:
+        proc.start()
+    results = _collect(queue, procs, ALIAS_PROCS, 30)
+    if results is None or len(results) != ALIAS_PROCS:
+        return False
+    oks = [item for item in results if item[0] == "ok"]
+    if len(oks) != 1 or oks[0][1] is not True:
+        return False
+    for reason, spent in results:
+        if reason != "ok" and (spent is not False or not reason.startswith("SPEND_")):
+            return False
+    direct = SpendLedger(path)
+    via_alias = SpendLedger(alias)
+    if direct.verify() != (True, "OK") or via_alias.verify() != (True, "OK"):
+        return False
+    if direct.head_hash() != via_alias.head_hash():
+        return False
+    total = sum(entry["amount"] for entry in direct.entries())
+    return (total <= 100 and total == 60 and direct.committed_count() == 1
+            and _same_bytes(path, alias))
+
+
+def test_alias_ledger():
+    with tempfile.TemporaryDirectory() as directory:
+        symlink_dir = os.path.join(directory, "sym")
+        hard_dir = os.path.join(directory, "hard")
+        os.makedirs(symlink_dir)
+        os.makedirs(hard_dir)
+        by_symlink = _alias_ledger_once(symlink_dir, "symlink")
+        by_hardlink = _alias_ledger_once(hard_dir, "hardlink")
+        if by_hardlink is None:
+            by_hardlink = True
+        return by_symlink is True and by_hardlink is True
+
+
+add("eight processes through a symlink or hardlink stay within a cap of 100", test_alias_ledger)
+
+
+def test_lock_timeout_denies():
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, "spend.jsonl")
+        policy = SpendPolicy(
+            "CREDITS", 100, 1000, 5000, window_seconds=86400, tools=["buy_credit"],
+        )
+        ledger = SpendLedger(path)
+        approval = human_approval({"buy_credit"})
+        approval.spend_amount = 10
+        approval.spend_currency = "CREDITS"
+        ledger.reserve(approval, 10, "CREDITS", FIXED, policy)
+        other = human_approval({"buy_credit"})
+        other.spend_amount = 10
+        other.spend_currency = "CREDITS"
+        second = SpendLedger(path, lock_timeout=0.25)
+        started = time.monotonic()
+        try:
+            reason = raises(lambda: second.reserve(other, 10, "CREDITS", FIXED, policy))
+            elapsed = time.monotonic() - started
+        finally:
+            ledger.release(approval.id)
+        return (reason == "LOCK_TIMEOUT" and other.spent is False
+                and approval.spent is False and elapsed < 2
+                and ledger.committed_count() == 0)
+
+
+add("a lock timeout denies a second ledger on the same path", test_lock_timeout_denies)
+
+
+def test_excl_symlink_times_out():
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, "used.jsonl")
+        open(path, "w").close()
+        alias = os.path.join(directory, "alias.jsonl")
+        os.symlink(os.path.basename(path), alias)
+        held = ExclusiveLock(path, mode="excl")
+        if not held.acquire():
+            return False
+        try:
+            other = ExclusiveLock(alias, mode="excl", timeout=0.25)
+            started = time.monotonic()
+            reason = raises(lambda: other.acquire())
+            elapsed = time.monotonic() - started
+        finally:
+            held.release()
+        return reason == "LOCK_TIMEOUT" and elapsed < 2
+
+
+add("the lock-file fallback follows a symlink", test_excl_symlink_times_out)
 
 
 def main():

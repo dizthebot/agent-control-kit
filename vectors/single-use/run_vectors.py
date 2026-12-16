@@ -354,6 +354,18 @@ def decide(op):
             except UsedStoreError as exc:
                 return outcome("deny", exc.reason, False, store.head_hash())
             return outcome("allow", None, False, None)
+        if op == "symlink":
+            store = UsedApprovalStore(path)
+            store.consume(_approval("su-symlink"))
+            alias = os.path.join(directory, "alias.jsonl")
+            os.symlink(os.path.basename(path), alias)
+            other = _approval("su-symlink")
+            fresh = UsedApprovalStore(alias)
+            try:
+                fresh.consume(other)
+                return outcome("allow", None, other.spent is True, fresh.head_hash())
+            except UsedStoreError as exc:
+                return outcome("deny", exc.reason, other.spent is True, fresh.head_hash())
         if op == "tainted_id":
             store = UsedApprovalStore(path)
             approval = _approval("su-taint")

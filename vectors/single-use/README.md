@@ -6,7 +6,7 @@ The store is append-only and hash-chained. A line records an approval id and, wh
 
 A cap denial does not record the approval. Truncation and a rollback to a valid prefix fail the witness closed. A tampered line fails closed. The nine-line summary hash and the spend example hash are unchanged.
 
-The file holds 16 decisions. `head` is the chain head after a successful read, or null when the chain is not a head that should be compared.
+The file holds 17 decisions. `head` is the chain head after a successful read, or null when the chain is not a head that should be compared. SU-17 opens the store through a symlink. A replay is denied. The multiprocessing checks cover a hardlink too. Under `flock` a hardlink is the same lock. The `O_CREAT|O_EXCL` fallback follows symlinks and does not treat two hardlinks as one lock.
 
 ## Run
 
@@ -23,6 +23,6 @@ From this folder:
 sha256sum -c SHA256SUMS.txt
 ```
 
-A passing runner prints `single-use vectors: 16/16` and `RESULT=PASS`. `build_vectors.py` rewrites `single_use_vectors.json`. The new file should be byte-identical to the committed one.
+A passing runner prints `single-use vectors: 17/17` and `RESULT=PASS`. `build_vectors.py` rewrites `single_use_vectors.json`. The new file should be byte-identical to the committed one.
 
 `run_single_use.py` at the repository root is the behavioral checks, including the multiprocessing runs. These vectors are the compatibility set. They do not show that a deployed assistant is safe. The lock is a same-host file lock, not a network filesystem, and changing an approval object inside the process is out of scope.

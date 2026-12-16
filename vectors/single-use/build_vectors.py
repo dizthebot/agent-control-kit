@@ -36,6 +36,7 @@ CASES = [
     ("SU-14", "edit and delete on the store are refused.", "append_only"),
     ("SU-15", "A tainted approval id writes nothing and leaves spent false.", "tainted_id"),
     ("SU-16", "The nine-line summary and the spend example keep their hashes.", "anchors"),
+    ("SU-17", "A symlink to the store is the same file, and a replay is denied.", "symlink"),
 ]
 
 

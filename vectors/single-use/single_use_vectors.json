@@ -143,6 +143,15 @@
       "reason": null,
       "spent": false,
       "verdict": "allow"
+    },
+    {
+      "head": "98e0627a0ade691c380953e69943b98fe59ef9e98f392e0b3dc4280d0d8c4f76",
+      "id": "SU-17",
+      "note": "A symlink to the store is the same file, and a replay is denied.",
+      "op": "symlink",
+      "reason": "APPROVAL_ALREADY_USED",
+      "spent": false,
+      "verdict": "deny"
     }
   ],
   "nine_line_sha256": "ebfa4ce5beb6564a7ce50848550a351e5f1388bd39e5c9361ca846db07a72b81",

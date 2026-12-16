@@ -152,7 +152,7 @@ The revocation record is one file. The lock is inside this process, and a copy o
 
 An approval is at-most-once per approval. The `spent` flag is on the approval object, so a second controller or another process can hold a copy whose flag is still false. When a used-approval store is attached, `Controller.execute` (including the legacy path), the egress gate, and `SpendLedger.commit` record the approval id in one shared append-only file before the effect. The file is hash-chained. A second consumer is `APPROVAL_ALREADY_USED`. That denial does not mark the approval spent and does not append. No store means the previous behavior: cross-process single use is not guaranteed.
 
-`SpendLedger.reserve` and `commit` hold an exclusive OS file lock from the balance read through the append, and the ledger is read again under that lock. Processes that share the file cannot commit more than the cap. The lock is same-host. It is not a lock on a network filesystem. Changing the approval object inside this process is out of scope.
+`SpendLedger.reserve` and `commit` hold an exclusive OS file lock from the balance read through the append, and the ledger is read again under that lock. The lock is on the data file, so a symlink or a hardlink is the same lock. Processes that share the file cannot commit more than the cap. The lock is same-host. It is not a lock on a network filesystem. Changing the approval object inside this process is out of scope. Two ledgers on the same path in one thread wait until the first releases. `lock_timeout` makes that wait fail closed.
 
 The store and the ledger expose a head hash. A witness records those hashes and compares them later. Truncation or rollback fails closed with `STORE_INVALID` or `LEDGER_INVALID`.
 
@@ -161,7 +161,7 @@ python3 -I -S run_single_use.py
 python3 -I -S vectors/single-use/run_vectors.py
 ```
 
-`run_single_use.py` runs 23 checks, including two processes on one approval and 30 repeats of four processes reserving 60 against a cap of 100. The vector run recomputes 16 published decisions. See [docs/SINGLE_USE.md](docs/SINGLE_USE.md). These checks are not a measurement of a deployed assistant.
+`run_single_use.py` runs 27 checks, including two processes on one approval, 30 repeats of four processes reserving 60 against a cap of 100, and eight processes opening the store or the ledger through a symlink or a hardlink. The vector run recomputes 17 published decisions. See [docs/SINGLE_USE.md](docs/SINGLE_USE.md). These checks are not a measurement of a deployed assistant.
 
 ## Integrity
 

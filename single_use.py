@@ -6,10 +6,14 @@ each line is canonical JSON, prev is the previous hash or 64 zeroes, and
 hash is SHA-256 of the other fields.
 
 consume holds an exclusive OS file lock across the read and the append.
+The lock is on this data file, so a symlink or a hardlink waits too.
 A second consumer, including another process or a fresh object that opens
 the same file, is APPROVAL_ALREADY_USED. That denial appends nothing and
 does not mark the approval spent. No store means this check is not
 configured. Cross-process single use is then not guaranteed.
+lock_timeout, in seconds, gives up with LOCK_TIMEOUT instead of waiting.
+The default is to wait. Two stores opened on the same path in one thread
+block each other until the first releases.
 
 A broken chain is STORE_INVALID. edit and delete raise. The memory of
 the head on this object matches revocation: after this object has read
@@ -24,7 +28,7 @@ import json
 import os
 import threading
 
-from filelock import ExclusiveLock
+from filelock import ExclusiveLock, LockTimeout
 
 
 GENESIS = "0" * 64
@@ -92,15 +96,15 @@ def _ensure_file(path):
 class UsedApprovalStore:
     """Append-only file of consumed approval ids and nonces."""
 
-    def __init__(self, path):
-        if _tainted(path):
+    def __init__(self, path, lock_timeout=None):
+        if _tainted(path) or _tainted(lock_timeout):
             from taint import TAINT_NOT_AUTHORITY, TaintError
             raise TaintError(TAINT_NOT_AUTHORITY)
         if type(path) is not str or path == "":
             raise UsedStoreError(STORE_INVALID)
         self._path = path
         self._lock = threading.RLock()
-        self._os = ExclusiveLock(path)
+        self._os = ExclusiveLock(path, timeout=lock_timeout)
         self._seen = None
         _ensure_file(path)
 
@@ -150,7 +154,11 @@ class UsedApprovalStore:
         return True, "OK"
 
     def _os_acquire(self):
-        if not self._os.acquire():
+        try:
+            held = self._os.acquire()
+        except LockTimeout:
+            raise UsedStoreError("LOCK_TIMEOUT")
+        if not held:
             raise UsedStoreError(STORE_INVALID)
 
     def _os_release(self):
