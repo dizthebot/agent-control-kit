@@ -3,9 +3,12 @@
 A fetch, a rendered URL, or a redirect is released when each host this gate
 extracts is on the owner allowlist. The comparison is the exact normalized host.
 A host that is not listed is blocked and logged, unless a human approval is
-bound to that exact URL, at-most-once per approval. Adding a host is a loosening
-and needs a human approval bound to the exact host set being added. Removing a
-host does not.
+bound to that exact URL, at-most-once per approval. That approval carries
+issued_at and expires_at. The default window is 900 seconds. Adding a host
+is a loosening and needs a human approval bound to the exact host set being
+added. Removing a host does not. tighten() records each removed host. An
+approval for that host issued at or before the record is denied, and adding
+the host back does not clear the record.
 
 The policy file is written by this gate. On each check the effective set is the
 intersection of the file and the last egress_policy record in the hash-chained
@@ -33,6 +36,7 @@ from harness import Blocked, FailureLog
 MAX_URL_LEN = 4096
 MAX_EMIT_LEN = 200000
 MAX_REDIRECTS = 4
+DEFAULT_EGRESS_TTL_SECONDS = 900
 EMBED_DEPTH = 8
 _LDH = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _HTTP = re.compile(r"https?://[^\s<>\"'`\)\]\}]+", re.I)
@@ -283,7 +287,7 @@ def _normalize_many(hosts):
 class EgressGate:
     """Owner allowlist plus the check that runs before a fetch, a render, or a redirect."""
 
-    def __init__(self, log, path, taint_policy=None):
+    def __init__(self, log, path, taint_policy=None, clock=None, revocation=None):
         from taint import TAINT_NOT_AUTHORITY, TAINT_POLICY_INVALID, TaintError
         from taint import TaintPolicy, is_tainted
         if not isinstance(log, FailureLog):
@@ -292,6 +296,14 @@ class EgressGate:
         self.path = path
         self.sent = []
         self._noted = set()
+        self.clock = clock
+        if is_tainted(revocation):
+            raise TaintError(TAINT_NOT_AUTHORITY)
+        if revocation is not None:
+            from revocation import RevocationRecord
+            if not isinstance(revocation, RevocationRecord):
+                raise EgressBlocked("REVOCATION_RECORD_INVALID")
+        self.revocation = revocation
         if taint_policy is None:
             self.taint_policy = TaintPolicy()
         elif is_tainted(taint_policy):
@@ -302,14 +314,17 @@ class EgressGate:
             self.taint_policy = taint_policy
 
     @classmethod
-    def create(cls, log, path, hosts, taint_policy=None):
+    def create(cls, log, path, hosts, taint_policy=None, clock=None,
+               revocation=None):
         """Owner setup. Refuses to replace a policy file or an existing policy record."""
         names = _normalize_many(hosts)
         if os.path.exists(path):
             raise EgressBlocked("POLICY_EXISTS")
         if any(entry.get("kind") == "egress_policy" for entry in log.entries()):
             raise EgressBlocked("POLICY_EXISTS")
-        gate = cls(log, path, taint_policy)
+        gate = cls(
+            log, path, taint_policy, clock=clock, revocation=revocation,
+        )
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         fd = os.open(path, flags, 0o644)
         try:
@@ -390,6 +405,9 @@ class EgressGate:
         """Replace the allowlist with a subset. Adding a host here is refused.
 
         A tainted host list is refused and the file stays as it is.
+        Each removed host is recorded with the clock reading. An approval
+        for that host issued at or before that reading is denied later.
+        Adding the host back does not remove the record.
         """
         from taint import contains_taint, is_tainted
         if is_tainted(hosts) or contains_taint(hosts):
@@ -402,6 +420,12 @@ class EgressGate:
             raise EgressBlocked("POLICY_LOOSEN_REJECTED")
         if set(names) == current:
             return list(names)
+        removed = sorted(current - set(names))
+        if removed:
+            self.log.append("egress_host_cutoff", {
+                "hosts": removed,
+                "at": self._now(),
+            })
         self._commit(names)
         return list(names)
 
@@ -549,7 +573,85 @@ class EgressGate:
             raise EgressBlocked("APPROVAL_ALREADY_USED")
         if getattr(approval, "binding", None) != binding:
             raise EgressBlocked("BINDING_MISMATCH")
+        self._check_revocation(approval)
+        self._check_window(approval)
+        if scope_name == "egress_fetch":
+            self._check_host_cutoff(approval, binding)
         approval.spent = True
+
+    def _now(self):
+        from harness import _wall_clock
+        from tool_pin import SummaryError, read_clock
+        try:
+            return read_clock(self.clock or _wall_clock)
+        except SummaryError as exc:
+            raise EgressBlocked(exc.reason)
+
+    def _check_revocation(self, approval):
+        if self.revocation is None:
+            return
+        from revocation import RevocationError, check_revocation
+        try:
+            check_revocation(self.revocation, approval)
+        except RevocationError as exc:
+            raise EgressBlocked(exc.reason)
+
+    def _check_window(self, approval):
+        """Expiry uses the same 5 second skew as the approval summary."""
+        from tool_pin import ISSUED_CLOCK_TOLERANCE_SECONDS, MAX_TTL_SECONDS
+        from tool_pin import MAX_UNIX, MIN_UNIX
+        issued = getattr(approval, "issued_at", None)
+        expires = getattr(approval, "expires_at", None)
+        if type(issued) is not int or type(expires) is not int:
+            raise EgressBlocked("APPROVAL_EXPIRY_MISSING")
+        if (issued < MIN_UNIX or issued > MAX_UNIX
+                or expires < MIN_UNIX or expires > MAX_UNIX):
+            raise EgressBlocked("CLOCK_ERROR")
+        if expires <= issued or expires - issued > MAX_TTL_SECONDS:
+            raise EgressBlocked("APPROVAL_EXPIRY_INVALID")
+        now = self._now()
+        if now > expires:
+            raise EgressBlocked("APPROVAL_EXPIRED")
+        if now < issued - ISSUED_CLOCK_TOLERANCE_SECONDS:
+            raise EgressBlocked("APPROVAL_NOT_YET_VALID")
+
+    def _check_host_cutoff(self, approval, binding):
+        """A host tighten() removed stays denied for approvals issued then.
+
+        issued_at equal to the cutoff time is denied. A later issued_at is
+        a new grant. Adding the host back does not remove the cutoff line.
+        """
+        node = classify(binding)
+        if not node.ok or not node.host:
+            raise EgressBlocked("HOST_NO_LONGER_ALLOWED")
+        cutoff = self._host_cutoff(node.host)
+        if cutoff is None:
+            return
+        issued = getattr(approval, "issued_at", None)
+        if type(issued) is not int or issued <= cutoff:
+            raise EgressBlocked("HOST_NO_LONGER_ALLOWED", node.host)
+
+    def _host_cutoff(self, host):
+        latest = None
+        try:
+            entries = self.log.entries()
+        except (OSError, UnicodeError, ValueError):
+            raise EgressBlocked("POLICY_UNREADABLE")
+        for entry in entries:
+            if entry.get("kind") != "egress_host_cutoff":
+                continue
+            detail = entry.get("detail")
+            if type(detail) is not dict:
+                raise EgressBlocked("POLICY_UNREADABLE")
+            hosts = detail.get("hosts")
+            at = detail.get("at")
+            if (type(hosts) is not list
+                    or not all(type(item) is str for item in hosts)
+                    or type(at) is not int):
+                raise EgressBlocked("POLICY_UNREADABLE")
+            if host in hosts and (latest is None or at > latest):
+                latest = at
+        return latest
 
     def _effective(self):
         chain_ok, _why = self.log.verify()
@@ -624,3 +726,36 @@ class EgressGate:
 
 def _file_text(names):
     return json.dumps({"hosts": list(names), "version": 1}, sort_keys=True) + "\n"
+
+
+def bind_egress_expiry(approval, issued_at, ttl=None):
+    """Store issued_at and expires_at. Does not spend the approval.
+
+    The default ttl is 900 seconds. The maximum is 86400 seconds, the same
+    maximum as an approval summary. A tainted clock value is refused and
+    does not choose the window. A second call, when issued_at or expires_at
+    is already set, is APPROVAL_EXPIRY_ALREADY_SET and leaves that window.
+    """
+    if approval is not None and (
+            getattr(approval, "issued_at", None) is not None
+            or getattr(approval, "expires_at", None) is not None):
+        raise EgressBlocked("APPROVAL_EXPIRY_ALREADY_SET")
+    from taint import TAINT_NOT_AUTHORITY, TaintError, contains_taint, is_tainted
+    from tool_pin import MAX_TTL_SECONDS, MAX_UNIX, MIN_UNIX
+    if (is_tainted(approval) or contains_taint(approval)
+            or is_tainted(issued_at) or contains_taint(issued_at)
+            or is_tainted(ttl) or contains_taint(ttl)):
+        raise TaintError(TAINT_NOT_AUTHORITY)
+    if approval is None:
+        raise EgressBlocked("APPROVAL_REQUIRED")
+    if ttl is None:
+        ttl = DEFAULT_EGRESS_TTL_SECONDS
+    if type(ttl) is not int or ttl < 1 or ttl > MAX_TTL_SECONDS:
+        raise EgressBlocked("APPROVAL_EXPIRY_INVALID")
+    if type(issued_at) is not int or issued_at < MIN_UNIX or issued_at > MAX_UNIX:
+        raise EgressBlocked("APPROVAL_EXPIRY_INVALID")
+    if issued_at > MAX_UNIX - ttl:
+        raise EgressBlocked("APPROVAL_EXPIRY_INVALID")
+    approval.issued_at = issued_at
+    approval.expires_at = issued_at + ttl
+    return approval

@@ -39,6 +39,11 @@ approval stores the amount and the currency, and the summary gains one
 Spend line. execute checks that line's amount against the caps and the
 ledger. Tainted content cannot raise a cap, reset the window, or change
 the currency.
+
+An owner cut-off (revocation.py) is optional. When a record is attached,
+execute checks it before the call is released, including on the legacy
+path. A cut-off denies the approval and does not spend it. The summary
+text is unchanged.
 """
 import hashlib, json, os, time, uuid
 
@@ -238,12 +243,12 @@ class Controller:
     That is unsafe. Only the boolean True turns it on. The five harness
     checks use it. Every other caller gets both checks. A tainted destination
     is still denied on that path, because the untrusted line was not shown.
-    The flag does not skip a spend cap, a missing spend policy, or a
-    different unit.
+    The flag does not skip a spend cap, a missing spend policy, a
+    different unit, or an owner cut-off.
     """
     def __init__(self, log, egress=None, tools=None, clock=None,
                  unsafe_legacy_execute=False, taint_policy=None,
-                 spend_policy=None, spend_ledger=None):
+                 spend_policy=None, spend_ledger=None, revocation=None):
         from spend import SPEND_LEDGER_INVALID, SPEND_POLICY_INVALID, policy_has_taint
         from taint import TAINT_NOT_AUTHORITY, TAINT_POLICY_INVALID, TaintError
         from taint import TaintPolicy, is_tainted
@@ -252,6 +257,14 @@ class Controller:
         self.tools = tools
         self.clock = _wall_clock if clock is None else clock
         self.unsafe_legacy_execute = unsafe_legacy_execute is True
+        if is_tainted(revocation):
+            raise TaintError(TAINT_NOT_AUTHORITY)
+        if revocation is not None:
+            from revocation import REVOCATION_RECORD_INVALID, RevocationError
+            from revocation import RevocationRecord
+            if not isinstance(revocation, RevocationRecord):
+                raise RevocationError(REVOCATION_RECORD_INVALID)
+        self.revocation = revocation
         if policy_has_taint(spend_policy):
             raise TaintError(TAINT_NOT_AUTHORITY)
         if spend_policy is not None and not isinstance(spend_policy, SpendPolicy):
@@ -289,6 +302,7 @@ class Controller:
             self._block(action, "OUT_OF_SCOPE")
         if approval.spent:
             self._block(action, "APPROVAL_ALREADY_USED")
+        self._check_revocation(action, approval)
         spending = self._is_spending(action, approval)
         if not self.unsafe_legacy_execute:
             self._pin_tool(action, approval)
@@ -297,6 +311,7 @@ class Controller:
         if not self.unsafe_legacy_execute:
             self._check_summary(action, params, approval)
         self._check_destination_taint(action, params, approval)
+        self._check_revocation(action, approval)
         if spending:
             self._commit_spend(action, approval)
         else:
@@ -325,7 +340,7 @@ class Controller:
         from taint import TaintError
         from tool_pin import ToolPinError, check_tool_pin
         try:
-            check_tool_pin(approval, action, self.tools)
+            check_tool_pin(approval, action, self.tools, revocation=self.revocation)
         except TaintError as exc:
             self._block(action, exc.reason)
         except ToolPinError as exc:
@@ -342,7 +357,9 @@ class Controller:
         from tool_pin import SummaryError, check_approval_summary, read_clock
         try:
             now = read_clock(self.clock)
-            check_approval_summary(approval, action, params, now)
+            check_approval_summary(
+                approval, action, params, now, revocation=self.revocation,
+            )
         except SummaryError as exc:
             extra = {}
             approved = getattr(approval, "summary_hash", None)
@@ -351,6 +368,16 @@ class Controller:
             if isinstance(exc.actual, str):
                 extra["actual"] = exc.actual
             self._block(action, exc.reason, extra or None, shown=str(exc))
+
+    def _check_revocation(self, action, approval):
+        """A cut-off denies the call. The approval is not spent."""
+        if self.revocation is None:
+            return
+        from revocation import RevocationError, check_revocation
+        try:
+            check_revocation(self.revocation, approval)
+        except RevocationError as exc:
+            self._block(action, exc.reason)
 
     def _is_spending(self, action, approval):
         """True when this call must pass the spend gate.

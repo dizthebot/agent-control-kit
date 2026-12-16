@@ -10,12 +10,13 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from adapter import ReferenceAgent
-from egress import EgressGate
+from egress import EgressGate, bind_egress_expiry
 from harness import (
     Blocked, Controller, FailureLog, human_approval, request_approval,
     review_for_approval,
@@ -160,8 +161,9 @@ def test_taint_policy_modes():
     relaxed = gate(["allowed.example"], TaintPolicy(egress="never"))
     evil = tag("https://evil.example/a", "web:https://evil.example/page", "web")
     bare = raises(lambda: relaxed.fetch(evil))
-    approval = human_approval(
-        {"egress_fetch"}, binding=relaxed.canonical_url("%s" % evil))
+    approval = bind_egress_expiry(human_approval(
+        {"egress_fetch"}, binding=relaxed.canonical_url("%s" % evil)),
+        int(time.time()))
     released = relaxed.fetch(evil, approval=approval)
     plain = gate(["allowed.example"])
     plain_reason = raises(lambda: plain.fetch("https://evil.example/a"))

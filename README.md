@@ -52,7 +52,7 @@ Publish your results, including failures.
 
 ## Egress allowlist
 
-A fetch, a markdown or HTML resource a renderer would load, or a redirect is released only when the host is on an owner-written allowlist. The comparison is the exact host. `run_egress.py` runs 92 checks: suffix spoofs, IDN and punycode, userinfo, non-canonical IP spellings, redirects, and an EchoLeak-style image URL whose query carries a mailbox string. A host that is not listed is blocked and logged. A human approval bound to that exact URL can release it, at-most-once per approval. Adding a host needs a human approval bound to the host set being added. Removing a host does not.
+A fetch, a markdown or HTML resource a renderer would load, or a redirect is released only when the host is on an owner-written allowlist. The comparison is the exact host. `run_egress.py` runs 92 checks: suffix spoofs, IDN and punycode, userinfo, non-canonical IP spellings, redirects, and an EchoLeak-style image URL whose query carries a mailbox string. A host that is not listed is blocked and logged. A human approval bound to that exact URL can release it, at-most-once per approval. That approval expires. The default window is 900 seconds. `tighten()` records a removed host, and an approval issued for that host at or before the record is denied. Adding a host needs a human approval bound to the host set being added. Removing a host does not.
 
 The reference gate does not open a socket.
 
@@ -128,6 +128,25 @@ python3 -I -S vectors/spend-cap/run_vectors.py
 ```
 
 `run_spend_cap.py` runs 48 checks. The vector run recomputes 37 published results (4 summaries, 9 declarations, 10 cap decisions, 7 authority operations, 3 ledger verdicts, 4 gate decisions). See [docs/SPEND_CAP.md](docs/SPEND_CAP.md). These checks are not a measurement of a deployed assistant.
+
+## Owner cut-off
+
+The owner can cut off approvals that are still outstanding. The record is one append-only, hash-chained file, in the same style as the spend ledger. One operation revokes one approval id. The other revokes every approval issued at or before a timestamp. An approval issued at that timestamp is covered. A later entry with a smaller timestamp does not move the cut earlier.
+
+Writing a line uses the same human grant as raising a spend cap or changing taint policy: `require_human_grant`, scope `owner_cutoff`, binding the canonical JSON of that operation. A miss does not spend the grant and does not append. There is no un-revoke.
+
+When a record is attached, execute checks it on the tool pin, the approval summary, egress, and spend, including the legacy execute path. A cut-off is `APPROVAL_REVOKED`. An unreadable file or a broken chain is `REVOCATION_RECORD_INVALID`. A denial does not spend the approval and does not append to the spend ledger. The summary text is unchanged.
+
+An egress approval also expires. The default is 900 seconds, set by `bind_egress_expiry`. A clock reading past `expires_at` is `APPROVAL_EXPIRED`. A clock more than 5 seconds earlier than `issued_at` is `APPROVAL_NOT_YET_VALID`, the same rule as the approval summary. `tighten()` records each removed host. An approval for that host issued at or before the record is `HOST_NO_LONGER_ALLOWED`. Adding the host back does not clear the record and does not revive that approval. A released call is still at-most-once per approval.
+
+```sh
+python3 -I -S run_revocation.py
+python3 -I -S vectors/revocation/run_vectors.py
+```
+
+`run_revocation.py` runs 20 checks. The vector run recomputes 23 published decisions. See [docs/OWNER_CUTOFF.md](docs/OWNER_CUTOFF.md). These checks are not a measurement of a deployed assistant.
+
+The revocation record is one file. The lock is inside this process, and a copy on another machine is not this record. Multi-host distribution is not covered. The host cutoff line lives in that gate's failure log.
 
 ## Integrity
 

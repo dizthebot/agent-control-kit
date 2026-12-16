@@ -419,13 +419,18 @@ class SpendLedger:
     that memory of the head. Reservations live in this process, under a lock.
     """
 
-    def __init__(self, path):
-        if _tainted(path):
+    def __init__(self, path, revocation=None):
+        if _tainted(path) or _tainted(revocation):
             from taint import TAINT_NOT_AUTHORITY, TaintError
             raise TaintError(TAINT_NOT_AUTHORITY)
         if type(path) is not str or path == "":
             raise SpendError(SPEND_LEDGER_INVALID)
+        if revocation is not None:
+            from revocation import RevocationRecord
+            if not isinstance(revocation, RevocationRecord):
+                raise SpendError("REVOCATION_RECORD_INVALID")
         self._path = path
+        self._revocation = revocation
         self._lock = threading.RLock()
         self._held = {}
         self._seen = None
@@ -529,6 +534,7 @@ class SpendLedger:
             ok, _reason = self._verify_holding()
             if not ok:
                 raise SpendError(SPEND_LEDGER_BROKEN)
+            self._check_revocation(approval)
             approval_id = getattr(approval, "id", None)
             if type(approval_id) is not str:
                 raise SpendError(SPEND_LEDGER_INVALID)
@@ -553,6 +559,16 @@ class SpendLedger:
             self._held[approval_id] = amount
             return approval_id
 
+    def _check_revocation(self, approval):
+        """A cut-off writes nothing and does not spend the approval."""
+        if self._revocation is None:
+            return
+        from revocation import RevocationError, check_revocation
+        try:
+            check_revocation(self._revocation, approval)
+        except RevocationError as exc:
+            raise SpendError(exc.reason)
+
     def release(self, approval_id):
         """Drop a hold that was not committed. A missing hold is a no-op."""
         with self._lock:
@@ -571,6 +587,7 @@ class SpendLedger:
             ok, _reason = self._verify_holding()
             if not ok:
                 raise SpendError(SPEND_LEDGER_BROKEN)
+            self._check_revocation(approval)
             try:
                 committed = self._entries()
             except (OSError, UnicodeError, ValueError):
