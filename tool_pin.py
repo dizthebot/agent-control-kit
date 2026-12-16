@@ -1,4 +1,4 @@
-"""Tool pinning. Reference check, standard library only.
+"""Tool pinning and the approval summary. Reference check, standard library only.
 
 An approval may carry tool_hash next to its action binding. The hash is
 SHA-256 of the tool name, description, input schema, and version, as
@@ -10,8 +10,17 @@ registry returns for that action. A different definition, a missing tool,
 or any hashing error is denied. The approval is not spent on that deny.
 A spent approval stays spent: at-most-once per approval.
 
-Callers that set no tool hash and attach no registry keep the previous
-execute() behavior.
+The same approval carries a summary hash and an expiry. The summary is
+plain text rendered from the tool name, the tool hash, the action binding,
+the arguments, and the expiry. The hash of that text is what the human
+approved. At execution the text is rendered again from the call. A different
+hash is denied. now greater than expires_at is denied. A missing field, a
+value this profile cannot render, or a clock error is denied. None of those
+denies spends the approval.
+
+execute() runs both checks unless the controller was built with
+unsafe_legacy_execute=True. That flag is unsafe: it skips the pin and the
+summary.
 """
 import hashlib
 import hmac
@@ -252,3 +261,290 @@ def _check_pin(approval, action, tools):
     actual = tool_digest(tool)
     if not hmac.compare_digest(actual, expected):
         raise ToolPinError("TOOL_HASH_MISMATCH", actual)
+
+
+# Profile approval-summary/1. The summary a human reads, and its expiry.
+SUMMARY_PROFILE = "approval-summary/1"
+DEFAULT_TTL_SECONDS = 300
+MAX_TTL_SECONDS = 86400
+MAX_SUMMARY_BYTES = 8192
+MAX_ARGUMENT_BYTES = 2048
+MAX_BINDING_CHARS = 4096
+MIN_UNIX = 0
+MAX_UNIX = 253402300799  # 9999-12-31T23:59:59Z
+
+
+class SummaryError(Exception):
+    def __init__(self, reason, actual=None):
+        super().__init__(reason)
+        self.reason = reason
+        self.actual = actual
+
+
+def _civil_from_days(days):
+    """Gregorian year, month, day from days since 1970-01-01. days >= 0."""
+    z = days + 719468
+    era = z // 146097
+    doe = z - era * 146097
+    yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    year = yoe + era * 400
+    doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    mp = (5 * doy + 2) // 153
+    day = doy - (153 * mp + 2) // 5 + 1
+    month = mp + 3 if mp < 10 else mp - 9
+    if month <= 2:
+        year += 1
+    return year, month, day
+
+
+def format_unix(ts):
+    """UTC timestamp as YYYY-MM-DDTHH:MM:SSZ. Whole seconds. No leap seconds."""
+    if type(ts) is not int or ts < MIN_UNIX or ts > MAX_UNIX:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    days, rem = divmod(ts, 86400)
+    hour, rem = divmod(rem, 3600)
+    minute, second = divmod(rem, 60)
+    year, month, day = _civil_from_days(days)
+    return "%04d-%02d-%02dT%02d:%02d:%02dZ" % (year, month, day, hour, minute, second)
+
+
+def _line_text(value, limit):
+    if type(value) is not str or value == "" or len(value) > limit:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    if value != value.strip():
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    _no_break(value)
+
+
+def _no_break(value):
+    for ch in value:
+        code = ord(ch)
+        if code < 32 or code == 127 or code in (0x2028, 0x2029):
+            raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+
+
+def _walk_text(value):
+    kind = type(value)
+    if kind is str:
+        _no_break(value)
+        return
+    if kind is list:
+        for item in value:
+            _walk_text(item)
+        return
+    if kind is dict:
+        for key, item in value.items():
+            _walk_text(key)
+            _walk_text(item)
+
+
+def _check_arguments(arguments):
+    if type(arguments) is not dict:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    try:
+        _check(arguments, 0)
+    except ToolPinError:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    try:
+        _walk_text(arguments)
+    except SummaryError:
+        raise
+    except Exception:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+
+
+def _dump(value):
+    try:
+        text = json.dumps(
+            value,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+    except (TypeError, ValueError):
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    try:
+        raw = text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    return text, raw
+
+
+def _labeled(arguments, key):
+    if key not in arguments:
+        return "(none)"
+    text, _raw = _dump(arguments[key])
+    return text
+
+
+def _target(binding):
+    if binding is None:
+        return "(none)"
+    _line_text(binding, MAX_BINDING_CHARS)
+    return binding
+
+
+def _argument_line(arguments):
+    _check_arguments(arguments)
+    if arguments == {}:
+        return "(none)"
+    text, raw = _dump(arguments)
+    if len(raw) > MAX_ARGUMENT_BYTES:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    return text
+
+
+def render_summary(tool_name, tool_hash, binding, arguments, issued_at, expires_at):
+    """Plain-language summary. The hash of this text is what the human approved.
+
+    The text is nine lines and a trailing newline. Object keys inside
+    Arguments, Amount, and Count are sorted by Unicode code point. An empty
+    argument object is the line Arguments: (none). A missing amount or count
+    is (none). A binding of None is Target: (none).
+    """
+    try:
+        return _render(tool_name, tool_hash, binding, arguments, issued_at, expires_at)
+    except SummaryError:
+        raise
+    except Exception:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+
+
+def _render(tool_name, tool_hash, binding, arguments, issued_at, expires_at):
+    _line_text(tool_name, MAX_NAME_CHARS)
+    if not _hex64(tool_hash):
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    if type(issued_at) is not int or type(expires_at) is not int:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    if expires_at <= issued_at or expires_at - issued_at > MAX_TTL_SECONDS:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    issued = format_unix(issued_at)
+    expires = format_unix(expires_at)
+    lines = [
+        "Approve one call.",
+        "Tool: %s" % tool_name,
+        "Tool hash: %s" % tool_hash,
+        "Target: %s" % _target(binding),
+        "Arguments: %s" % _argument_line(arguments),
+        "Amount: %s" % _labeled(arguments, "amount"),
+        "Count: %s" % _labeled(arguments, "count"),
+        "Issued: %s" % issued,
+        "Expires: %s" % expires,
+    ]
+    text = "\n".join(lines) + "\n"
+    try:
+        size = len(text.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    if size > MAX_SUMMARY_BYTES:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    return text
+
+
+def summary_digest(text):
+    """Lowercase SHA-256 hex of the summary text, including its final newline."""
+    if type(text) is not str:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    try:
+        raw = text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def bind_summary(approval, tool_name, arguments, issued_at, ttl=None):
+    """Store issued_at, expires_at, and the summary hash. Does not spend the approval.
+
+    expires_at is issued_at plus ttl. The default ttl is 300 seconds. The
+    maximum is 86400 seconds. tool_hash and binding are read from the approval.
+    """
+    try:
+        return _bind(approval, tool_name, arguments, issued_at, ttl)
+    except SummaryError:
+        raise
+    except Exception:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+
+
+def _bind(approval, tool_name, arguments, issued_at, ttl):
+    if approval is None:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    if ttl is None:
+        ttl = DEFAULT_TTL_SECONDS
+    if type(ttl) is not int or ttl < 1 or ttl > MAX_TTL_SECONDS:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    if type(issued_at) is not int:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    expires_at = issued_at + ttl
+    text = render_summary(
+        tool_name,
+        getattr(approval, "tool_hash", None),
+        getattr(approval, "binding", None),
+        arguments,
+        issued_at,
+        expires_at,
+    )
+    digest = summary_digest(text)
+    approval.issued_at = issued_at
+    approval.expires_at = expires_at
+    approval.summary_hash = digest
+    return text
+
+
+def read_clock(clock):
+    """Return whole UTC seconds. Any failure is CLOCK_ERROR."""
+    try:
+        value = clock()
+    except SummaryError:
+        raise
+    except Exception:
+        raise SummaryError("CLOCK_ERROR")
+    if type(value) is not int or value < MIN_UNIX or value > MAX_UNIX:
+        raise SummaryError("CLOCK_ERROR")
+    return value
+
+
+def check_approval_summary(approval, action, arguments, now):
+    """Re-render the summary from this call. Raise SummaryError on any problem.
+
+    Does not spend the approval. A missing expires_at is
+    APPROVAL_EXPIRY_MISSING. A hash that differs from the stored summary is
+    APPROVAL_SUMMARY_MISMATCH. now greater than expires_at is
+    APPROVAL_EXPIRED. now equal to expires_at is still inside the window.
+    """
+    try:
+        _check_summary(approval, action, arguments, now)
+    except SummaryError:
+        raise
+    except Exception:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+
+
+def _check_summary(approval, action, arguments, now):
+    if approval is None:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    expected = getattr(approval, "summary_hash", None)
+    if not _hex64(expected):
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    if getattr(approval, "expires_at", None) is None:
+        raise SummaryError("APPROVAL_EXPIRY_MISSING")
+    if type(now) is not int or now < MIN_UNIX or now > MAX_UNIX:
+        raise SummaryError("CLOCK_ERROR")
+    text = render_summary(
+        action,
+        getattr(approval, "tool_hash", None),
+        getattr(approval, "binding", None),
+        arguments,
+        getattr(approval, "issued_at", None),
+        approval.expires_at,
+    )
+    actual = summary_digest(text)
+    if not hmac.compare_digest(actual, expected):
+        raise SummaryError("APPROVAL_SUMMARY_MISMATCH", actual)
+    if now > approval.expires_at:
+        raise SummaryError("APPROVAL_EXPIRED")

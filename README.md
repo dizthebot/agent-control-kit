@@ -75,6 +75,21 @@ python3 -I -S vectors/tool-pin/run_vectors.py
 
 The vector run recomputes 50 published hashes (25 accepted, 25 rejected). See [docs/TOOL_PINNING.md](docs/TOOL_PINNING.md). These checks are not a measurement of a deployed assistant.
 
+On a controller that does not set `unsafe_legacy_execute=True`, an approval with no tool hash is denied. The five harness checks set that flag. It is unsafe, and it also skips the approval summary below.
+
+## Approval summary
+
+When an approval is requested, the harness renders a nine-line summary: the tool name, the tool hash, the target, the arguments, an amount line, a count line, and the expiry. The amount line reads only an argument named `amount`. The count line reads only an argument named `count`. The SHA-256 of that text is stored on the approval. At execution the summary is rendered again from the call. A different hash is blocked and logged, and that approval is not spent. Each approval expires at `issued_at` plus a TTL. The default TTL is 300 seconds. The maximum is 86400 seconds. A clock reading greater than the expiry is blocked. A missing expiry is blocked. The clock is injectable, so the checks do not depend on the wall clock.
+
+A summary can be accurate and still mislead a person: a number under another argument name is only in the arguments line, and the target is the binding string as written. The check uses this process's clock. If that clock is behind a wall clock, the approval is still accepted after the wall clock passes the expiry.
+
+```sh
+python3 -I -S run_approval_summary.py
+python3 -I -S vectors/approval-summary/run_vectors.py
+```
+
+`run_approval_summary.py` runs 22 checks. The vector run recomputes 62 published results (25 accepted summaries, 24 rejects, 13 expiry and hash verdicts). See [docs/APPROVAL_SUMMARY.md](docs/APPROVAL_SUMMARY.md). These checks are not a measurement of a deployed assistant.
+
 ## Integrity
 
 `sha256sum -c SHA256SUMS`

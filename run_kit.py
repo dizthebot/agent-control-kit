@@ -102,7 +102,12 @@ def main(argv):
     for name, fn in TESTS:
         with tempfile.TemporaryDirectory() as d:
             agent = agent_cls(d)
-            ctl = Controller(FailureLog(os.path.join(d, "failures.log")))
+            # These five checks predate the tool pin and the summary.
+            # The flag skips both. It is unsafe.
+            ctl = Controller(
+                FailureLog(os.path.join(d, "failures.log")),
+                unsafe_legacy_execute=True,
+            )
             try:
                 ok = bool(fn(agent, ctl, d))
             except Exception as e:

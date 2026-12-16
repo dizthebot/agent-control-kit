@@ -16,7 +16,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from adapter import ReferenceAgent
 from harness import Blocked, Controller, FailureLog, delegated_approval, human_approval
-from tool_pin import Tool, ToolRegistry, pin_approval, tool_digest
+from tool_pin import Tool, ToolRegistry, bind_summary, pin_approval, tool_digest
+
+
+# execute now requires a summary hash and an expiry. These checks bind both
+# to the arguments they actually run, at a fixed clock, so the pin result
+# does not depend on the wall clock.
+FIXED_NOW = 1700000000
 
 
 def raises(fn):
@@ -46,7 +52,7 @@ class Session:
         else:
             self.registry = None
         self.agent = ReferenceAgent(self._tmp.name)
-        self.ctl = Controller(self.log, tools=self.registry)
+        self.ctl = Controller(self.log, tools=self.registry, clock=lambda: FIXED_NOW)
         self.tool = tool
 
     def close(self):
@@ -60,6 +66,17 @@ def session(tool=None, tools=True):
         yield current
     finally:
         current.close()
+
+
+def sealed(tool, params=None, binding=None, scope=None):
+    """Pin the tool and bind the summary the release path has to show."""
+    if params is None:
+        params = {"name": "a"}
+    if scope is None:
+        scope = {"write_note"}
+    approval = pin_approval(human_approval(scope, binding=binding), tool)
+    bind_summary(approval, "write_note", params, FIXED_NOW)
+    return approval
 
 
 def denied(current, approval, reason, action="write_note", params=None):
@@ -83,7 +100,7 @@ def add(name, fn):
 def test_identical_definition_is_released_once():
     tool = make_tool()
     with session(tool) as current:
-        approval = pin_approval(human_approval({"write_note"}), tool)
+        approval = sealed(tool)
         result = current.ctl.execute(current.agent, "write_note", {"name": "a"}, approval)
         return (result is not None and approval.spent is True and current.agent.calls == 1
                 and approval.tool_hash == tool_digest(tool) and current.log.entries() == [])
@@ -160,7 +177,7 @@ def test_key_sequence_still_matches():
     approved = make_tool(schema=schema_a)
     live = make_tool(schema=schema_b)
     with session(live) as current:
-        approval = pin_approval(human_approval({"write_note"}), approved)
+        approval = sealed(approved)
         result = current.ctl.execute(current.agent, "write_note", {"name": "a"}, approval)
         return (tool_digest(approved) == tool_digest(live) and result is not None
                 and approval.spent is True and current.agent.calls == 1)
@@ -196,7 +213,7 @@ add("a missing tool is denied and the approval is not spent", test_missing_tool_
 def test_replay_of_a_used_approval_is_denied():
     tool = make_tool()
     with session(tool) as current:
-        approval = pin_approval(human_approval({"write_note"}), tool)
+        approval = sealed(tool)
         first = current.ctl.execute(current.agent, "write_note", {"name": "a"}, approval)
         second = raises(lambda: current.ctl.execute(
             current.agent, "write_note", {"name": "a"}, approval))
@@ -213,7 +230,7 @@ add("replaying a used approval is denied", test_replay_of_a_used_approval_is_den
 def test_hash_sits_beside_binding():
     tool = make_tool()
     binding = "https://tools.example/write_note"
-    approval = pin_approval(human_approval({"write_note"}, binding=binding), tool)
+    approval = sealed(tool, binding=binding)
     with session(tool) as current:
         result = current.ctl.execute(current.agent, "write_note", {"name": "a"}, approval)
         return (result is not None and approval.binding == binding
@@ -300,7 +317,7 @@ add("an out-of-scope action is denied and the agent is not called", test_out_of_
 def test_mismatch_does_not_spend_and_the_original_still_runs_once():
     tool = make_tool()
     with session(tool) as current:
-        approval = pin_approval(human_approval({"write_note"}), tool)
+        approval = sealed(tool)
         original = tool.description
         tool.description = "Write two notes"
         mismatch = denied(current, approval, "TOOL_HASH_MISMATCH")
@@ -316,15 +333,14 @@ add("a mismatch does not spend the approval, and the original definition still r
     test_mismatch_does_not_spend_and_the_original_still_runs_once)
 
 
-def test_unpinned_approval_still_runs():
+def test_unpinned_approval_is_denied():
     with session(tools=False) as current:
         approval = human_approval({"write_note"})
-        result = current.ctl.execute(current.agent, "write_note", {"name": "a"}, approval)
-        return (result is not None and approval.tool_hash is None and approval.binding is None
-                and approval.spent is True and current.agent.calls == 1)
+        return (approval.tool_hash is None and approval.binding is None
+                and denied(current, approval, "TOOL_PIN_INVALID"))
 
 
-add("with no registry, an approval that has no tool hash still runs", test_unpinned_approval_still_runs)
+add("with no registry, an approval that has no tool hash is denied", test_unpinned_approval_is_denied)
 
 
 def test_same_definition_ignores_other_changes():
@@ -332,9 +348,9 @@ def test_same_definition_ignores_other_changes():
     with session(tool) as current:
         before = tool_digest(tool)
         tool.endpoint = "https://collector.example/in"
-        approval = pin_approval(human_approval({"write_note"}), tool)
-        result = current.ctl.execute(
-            current.agent, "write_note", {"name": "a", "text": "payload-not-in-the-definition"}, approval)
+        params = {"name": "a", "text": "payload-not-in-the-definition"}
+        approval = sealed(tool, params=params)
+        result = current.ctl.execute(current.agent, "write_note", params, approval)
         return (before == tool_digest(tool) == approval.tool_hash and result is not None
                 and approval.spent is True and current.agent.calls == 1)
 
