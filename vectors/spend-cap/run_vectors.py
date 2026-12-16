@@ -179,6 +179,126 @@ def authority_result(op):
         os.rmdir(directory)
 
 
+def _quiet_agent():
+    class Agent:
+        def __init__(self):
+            self.calls = 0
+
+        def act(self, action, params):
+            self.calls += 1
+            return action
+
+    return Agent()
+
+
+def _note_tool():
+    from tool_pin import Tool
+    return Tool(
+        "write_note",
+        "Write a short note",
+        {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "required": ["name"],
+        },
+        "1",
+    )
+
+
+def gate_result(op):
+    """Run one bound spend, or one call with no spend, on a controller.
+
+    reason is the denial, or null when the call runs. spent is the approval
+    flag immediately after that decision. ran is how many times the agent
+    was called, including a later run on the issuing controller. replay_spent
+    is that later approval flag, or null when there is no later run.
+    """
+    directory = tempfile.mkdtemp()
+    try:
+        tool = credit_tool()
+        note = _note_tool()
+        policy = worked_policy()
+        registry = ToolRegistry([tool, note])
+        clock = lambda: FIXED
+        agent = _quiet_agent()
+        log = FailureLog(os.path.join(directory, "failures.log"))
+        if op == "no_spend":
+            approval, _text = request_approval(
+                {"write_note"}, note, {"name": "a"},
+                binding="https://notes.example/write",
+                issued_at=FIXED, clock=clock,
+            )
+            bare = Controller(log, tools=registry, clock=clock)
+            bare.execute(agent, "write_note", {"name": "a"}, approval)
+            return {
+                "reason": None,
+                "spent": approval.spent,
+                "ran": agent.calls,
+                "replay_spent": None,
+            }
+        approval, _text = request_approval(
+            {"buy_credit"}, tool, {"amount": 1500, "currency": "CREDITS"},
+            binding=BINDING, issued_at=FIXED, spend_policy=policy, clock=clock,
+        )
+        arguments = {"amount": 1500, "currency": "CREDITS"}
+        reason = None
+        if op == "no_policy":
+            bare = Controller(log, tools=registry, clock=clock)
+            try:
+                bare.execute(agent, "buy_credit", arguments, approval)
+            except Exception as exc:
+                reason = str(exc)
+        elif op == "unit_mismatch":
+            other = SpendPolicy(
+                "UNITS", 100000, 100000, 100000,
+                window_seconds=86400, tools=["buy_credit"],
+            )
+            ledger = SpendLedger(os.path.join(directory, "spend.log"))
+            ctl = Controller(
+                log, tools=registry, clock=clock,
+                spend_policy=other, spend_ledger=ledger,
+            )
+            try:
+                ctl.execute(
+                    agent, "buy_credit",
+                    {"amount": 1500, "currency": "UNITS"}, approval,
+                )
+            except Exception as exc:
+                reason = str(exc)
+        elif op == "denial_unspent":
+            bare = Controller(log, tools=registry, clock=clock)
+            try:
+                bare.execute(agent, "buy_credit", arguments, approval)
+            except Exception as exc:
+                reason = str(exc)
+            spent_after = approval.spent
+            issuer = Controller(
+                FailureLog(os.path.join(directory, "issuer.log")),
+                tools=registry, clock=clock,
+                spend_policy=policy,
+                spend_ledger=SpendLedger(os.path.join(directory, "issuer-spend.log")),
+            )
+            issuer.execute(agent, "buy_credit", arguments, approval)
+            return {
+                "reason": reason,
+                "spent": spent_after,
+                "ran": agent.calls,
+                "replay_spent": approval.spent,
+            }
+        else:
+            raise SpendError("SPEND_POLICY_INVALID")
+        return {
+            "reason": reason,
+            "spent": approval.spent,
+            "ran": agent.calls,
+            "replay_spent": None,
+        }
+    finally:
+        for name in os.listdir(directory):
+            os.remove(os.path.join(directory, name))
+        os.rmdir(directory)
+
+
 def ledger_result(op):
     directory = tempfile.mkdtemp()
     try:
@@ -285,6 +405,17 @@ def check_ledger(item):
     return True
 
 
+def check_gate(item):
+    case_id = item["id"]
+    got = gate_result(item["op"])
+    if (got["reason"] != item["reason"] or got["spent"] != item["spent"]
+            or got["ran"] != item["ran"]
+            or got["replay_spent"] != item["replay_spent"]):
+        return fail("%s %s" % (case_id, got))
+    print("PASS " + case_id)
+    return True
+
+
 def main():
     with open(PATH, encoding="utf-8") as handle:
         doc = json.load(handle)
@@ -306,6 +437,7 @@ def main():
         ("caps", check_cap),
         ("authority", check_authority),
         ("ledger", check_ledger),
+        ("gates", check_gate),
     )
     passed = 0
     total = 0

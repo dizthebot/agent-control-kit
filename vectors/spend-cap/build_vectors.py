@@ -16,7 +16,7 @@ sys.path.insert(0, ROOT)
 
 from run_vectors import (
     BINDING, FIXED, NINE_LINE, authority_result, cap_result, credit_tool,
-    declaration_result, ledger_result, render_case, worked_policy,
+    declaration_result, gate_result, ledger_result, render_case, worked_policy,
 )
 from spend import MAX_SAFE_INT
 from tool_pin import canonical_text, summary_digest, tool_digest
@@ -26,6 +26,7 @@ OUT = os.path.join(HERE, "spend_cap_vectors.json")
 TOOL = credit_tool()
 TOOL_HASH = tool_digest(TOOL)
 EXPIRES = FIXED + 300
+SPEND_WORKED = "e8415479c095d012e266a45d1f80506c00e7f4dd40c445d1a7dcf5fec3ab331a"
 
 
 def summary(case_id, note, arguments, spend=None, field_sources=None,
@@ -105,6 +106,22 @@ def ledger_case(case_id, note, op):
         "op": op,
         "ok": got["ok"],
         "reason": got["reason"],
+    }
+
+
+def gate_case(case_id, note, op, reason, spent, ran, replay_spent):
+    got = gate_result(op)
+    if (got["reason"] != reason or got["spent"] is not spent
+            or got["ran"] != ran or got["replay_spent"] != replay_spent):
+        raise SystemExit("%s %s" % (case_id, got))
+    return {
+        "id": case_id,
+        "note": note,
+        "op": op,
+        "reason": got["reason"],
+        "spent": got["spent"],
+        "ran": got["ran"],
+        "replay_spent": got["replay_spent"],
     }
 
 
@@ -206,6 +223,28 @@ def build():
         ledger_case("SC-L01", "An edited amount breaks the chain.", "edit_amount"),
         ledger_case("SC-L02", "A rebuilt entry hash is a rewritten chain.", "rebuild"),
     ]
+    gates = [
+        gate_case(
+            "SC-G00",
+            "A second controller with no spend policy denies a bound spend and does not spend the approval.",
+            "no_policy", "SPEND_POLICY_MISSING", False, 0, None,
+        ),
+        gate_case(
+            "SC-G01",
+            "A policy in another unit denies the bound spend. The amount is inside that unit's caps and is not compared.",
+            "unit_mismatch", "SPEND_UNIT_MISMATCH", False, 0, None,
+        ),
+        gate_case(
+            "SC-G02",
+            "An approval with no Spend line still runs on a controller with no spend policy.",
+            "no_spend", None, True, 1, None,
+        ),
+        gate_case(
+            "SC-G03",
+            "A missing-policy denial does not spend the approval, so the issuing controller can still run it once.",
+            "denial_unspent", "SPEND_POLICY_MISSING", False, 1, True,
+        ),
+    ]
     doc = {
         "profile": "spend-cap/1",
         "currency": "CREDITS",
@@ -220,17 +259,21 @@ def build():
         "caps": caps,
         "authority": authority,
         "ledger": ledgers,
+        "gates": gates,
     }
     if summaries[0]["sha256"] != NINE_LINE:
         raise SystemExit("SC-S00 drifted")
+    if summaries[1]["sha256"] != SPEND_WORKED:
+        raise SystemExit("SC-S01 drifted")
     text = json.dumps(doc, indent=2, sort_keys=True) + "\n"
     with open(OUT, "w", encoding="utf-8") as handle:
         handle.write(text)
     counts = (
-        len(summaries), len(declarations), len(caps), len(authority), len(ledgers),
+        len(summaries), len(declarations), len(caps), len(authority),
+        len(ledgers), len(gates),
     )
     print("wrote %s (%d)" % (OUT, sum(counts)))
-    print("counts %d+%d+%d+%d+%d" % counts)
+    print("counts %d+%d+%d+%d+%d+%d" % counts)
     print("worked %s" % summaries[1]["sha256"])
 
 

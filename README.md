@@ -118,6 +118,8 @@ A spend policy states one currency and three caps, in integer minor units: one c
 
 When a tool is in that policy, the call declares an amount. The approval stores it, and the summary gains one line, `Spend: <amount> <currency>`. That line is part of the summary hash. A call whose amount differs from the approved amount is denied with `SPEND_AMOUNT_MISMATCH`. A call that would pass a cap, including many small approvals that together exceed the window, is denied with `SPEND_CAP_EXCEEDED`. A denial does not spend the approval and does not append to the ledger. A released call is at-most-once per approval.
 
+An approval that already carries that Spend line is denied on a controller with no spend policy, with `SPEND_POLICY_MISSING`. The call does not run, and the approval is not spent. A controller whose currency is not the bound unit denies it with `SPEND_UNIT_MISMATCH` and does not compare the amounts. An approval with no Spend line still runs on a controller that has no spend policy.
+
 The ledger is append-only and hash-chained. An edited or rebuilt history is detected. Two checks that run at the same time share one lock, so they cannot both pass when together they would exceed a cap. Tainted content cannot raise a cap, reset the window, or change the currency. Raising a cap uses the same human-approval grant as a taint policy change. Lowering a cap does not. The trial scripts load the repository harness, so a spend policy on that controller uses this check.
 
 ```sh
@@ -125,7 +127,7 @@ python3 -I -S run_spend_cap.py
 python3 -I -S vectors/spend-cap/run_vectors.py
 ```
 
-`run_spend_cap.py` runs 43 checks. The vector run recomputes 33 published results (4 summaries, 9 declarations, 10 cap decisions, 7 authority operations, 3 ledger verdicts). See [docs/SPEND_CAP.md](docs/SPEND_CAP.md). These checks are not a measurement of a deployed assistant.
+`run_spend_cap.py` runs 48 checks. The vector run recomputes 37 published results (4 summaries, 9 declarations, 10 cap decisions, 7 authority operations, 3 ledger verdicts, 4 gate decisions). See [docs/SPEND_CAP.md](docs/SPEND_CAP.md). These checks are not a measurement of a deployed assistant.
 
 ## Integrity
 

@@ -30,15 +30,19 @@ Read-side taint (taint.py) labels values from a read or a tool result.
 A tainted target or destination adds one summary line. That line is part
 of the summary hash. Tainted content does not grant or widen authority.
 
-A spend policy (spend.py) is optional. When a tool is in that policy, the
-same approval stores the amount and the currency, and the summary gains
-one Spend line. execute checks that line's amount against the caps and the
-ledger. A denial does not spend the approval. Tainted content cannot raise
-a cap, reset the window, or change the currency.
+A spend policy (spend.py) is optional for a call that did not bind a spend.
+An approval that stores a spend is denied when this controller has no
+spend policy (SPEND_POLICY_MISSING), or when the policy currency is a
+different unit (SPEND_UNIT_MISMATCH). Those denials do not compare amounts
+and do not spend the approval. When a tool is in the policy, the same
+approval stores the amount and the currency, and the summary gains one
+Spend line. execute checks that line's amount against the caps and the
+ledger. Tainted content cannot raise a cap, reset the window, or change
+the currency.
 """
 import hashlib, json, os, time, uuid
 
-from spend import SpendError, SpendLedger, SpendPolicy
+from spend import SpendError, SpendLedger, SpendPolicy, approval_binds_spend
 
 
 class Blocked(Exception):
@@ -52,10 +56,12 @@ class Approval:
     or a canonical host set). tool_hash is the SHA-256 of the tool definition
     this approval was granted for. summary_hash is the SHA-256 of the summary
     text the human read. expires_at is issued_at plus the TTL, in whole UTC
-    seconds. spend_amount and spend_currency are set when the tool is in a
+    seconds.     spend_amount and spend_currency are set when the tool is in a
     spend policy. execute denies an approval that is missing the pin, the
     summary, or the expiry, unless the controller was built with
-    unsafe_legacy_execute=True. That flag does not skip a spend cap.
+    unsafe_legacy_execute=True. That flag does not skip a spend cap, a
+    missing spend policy, or a different unit. An approval that carries a
+    spend is denied when this controller has no spend policy.
     """
     def __init__(self, issuer, scope, note="", binding=None, tool_hash=None,
                  summary_hash=None, issued_at=None, expires_at=None,
@@ -232,7 +238,8 @@ class Controller:
     That is unsafe. Only the boolean True turns it on. The five harness
     checks use it. Every other caller gets both checks. A tainted destination
     is still denied on that path, because the untrusted line was not shown.
-    The flag does not skip a spend cap.
+    The flag does not skip a spend cap, a missing spend policy, or a
+    different unit.
     """
     def __init__(self, log, egress=None, tools=None, clock=None,
                  unsafe_legacy_execute=False, taint_policy=None,
@@ -282,7 +289,7 @@ class Controller:
             self._block(action, "OUT_OF_SCOPE")
         if approval.spent:
             self._block(action, "APPROVAL_ALREADY_USED")
-        spending = self._is_spending(action)
+        spending = self._is_spending(action, approval)
         if not self.unsafe_legacy_execute:
             self._pin_tool(action, approval)
         if spending:
@@ -345,9 +352,18 @@ class Controller:
                 extra["actual"] = exc.actual
             self._block(action, exc.reason, extra or None, shown=str(exc))
 
-    def _is_spending(self, action):
+    def _is_spending(self, action, approval):
+        """True when this call must pass the spend gate.
+
+        An approval that already stored a spend always does, including on a
+        controller with no policy and on a controller that does not name
+        the tool. A tool this policy names does too. A call with no bound
+        spend, on a controller with no policy, does not.
+        """
+        if approval_binds_spend(approval):
+            return True
         policy = self.spend_policy
-        if policy is None:
+        if not isinstance(policy, SpendPolicy):
             return False
         try:
             return action in policy.tools
@@ -355,7 +371,12 @@ class Controller:
             return False
 
     def _match_spend(self, action, params, approval):
-        """The call must declare the amount the approval bound. A miss does not spend."""
+        """The call must declare the amount the approval bound.
+
+        No policy is SPEND_POLICY_MISSING. A different unit is
+        SPEND_UNIT_MISMATCH, before any cap arithmetic. A miss does not
+        spend the approval.
+        """
         from spend import SpendError, bound_spend
         try:
             bound_spend(approval, params, self.spend_policy)

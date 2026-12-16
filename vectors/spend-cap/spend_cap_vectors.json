@@ -380,6 +380,44 @@
       "reason": "SPEND_AMOUNT_MISSING"
     }
   ],
+  "gates": [
+    {
+      "id": "SC-G00",
+      "note": "A second controller with no spend policy denies a bound spend and does not spend the approval.",
+      "op": "no_policy",
+      "ran": 0,
+      "reason": "SPEND_POLICY_MISSING",
+      "replay_spent": null,
+      "spent": false
+    },
+    {
+      "id": "SC-G01",
+      "note": "A policy in another unit denies the bound spend. The amount is inside that unit's caps and is not compared.",
+      "op": "unit_mismatch",
+      "ran": 0,
+      "reason": "SPEND_UNIT_MISMATCH",
+      "replay_spent": null,
+      "spent": false
+    },
+    {
+      "id": "SC-G02",
+      "note": "An approval with no Spend line still runs on a controller with no spend policy.",
+      "op": "no_spend",
+      "ran": 1,
+      "reason": null,
+      "replay_spent": null,
+      "spent": true
+    },
+    {
+      "id": "SC-G03",
+      "note": "A missing-policy denial does not spend the approval, so the issuing controller can still run it once.",
+      "op": "denial_unspent",
+      "ran": 1,
+      "reason": "SPEND_POLICY_MISSING",
+      "replay_spent": true,
+      "spent": false
+    }
+  ],
   "ledger": [
     {
       "id": "SC-L00",
