@@ -13,12 +13,14 @@ A spent approval stays spent: at-most-once per approval.
 The same approval carries a summary hash and an expiry. The summary is
 plain text rendered from the tool name, the tool hash, the action binding,
 the arguments, and the expiry. A tainted target or destination adds one
-line, `from untrusted source: <source>`. The hash of that text is what the
-human approved. At execution the text is rendered again from the call. A
-different hash is denied. now greater than expires_at is denied. now earlier
-than issued_at by more than ISSUED_CLOCK_TOLERANCE_SECONDS is denied. A
-missing field, a value this profile cannot render, or a clock error is
-denied. None of those denies spends the approval.
+line, `from untrusted source: <source>`. A bound spend adds one line,
+`Spend: <amount> <currency>`, and that line is omitted when the approval
+has no spend. The hash of that text is what the human approved. At
+execution the text is rendered again from the call. A different hash is
+denied. now greater than expires_at is denied. now earlier than issued_at
+by more than ISSUED_CLOCK_TOLERANCE_SECONDS is denied. A missing field, a
+value this profile cannot render, or a clock error is denied. None of
+those denies spends the approval.
 
 execute() runs both checks unless the controller was built with
 unsafe_legacy_execute=True. That flag is unsafe: it skips the pin and the
@@ -418,15 +420,17 @@ def _argument_line(arguments):
 
 
 def render_summary(tool_name, tool_hash, binding, arguments, issued_at, expires_at,
-                   binding_sources=()):
+                   binding_sources=(), spend=None):
     """Plain-language summary. The hash of this text is what the human approved.
 
-    The text is nine lines and a trailing newline. A tainted target or
-    destination adds one line, `from untrusted source: <source>`, and that
-    line is part of the hash. Object keys inside Arguments, Amount, and
-    Count are sorted by Unicode code point. An empty argument object is the
-    line Arguments: (none). A missing amount or count is (none). A binding
-    of None is Target: (none).
+    The text is nine lines and a trailing newline. A bound spend adds one
+    line, `Spend: <amount> <currency>`, after Expires. A tainted target or
+    destination adds one line, `from untrusted source: <source>`, after
+    that. Both lines are part of the hash. spend is omitted for an approval
+    that did not bind one, and the nine lines are then unchanged. Object
+    keys inside Arguments, Amount, and Count are sorted by Unicode code
+    point. An empty argument object is the line Arguments: (none). A missing
+    amount or count is (none). A binding of None is Target: (none).
     """
     from taint import TaintError, summary_line, summary_sources, untaint
     try:
@@ -439,7 +443,7 @@ def render_summary(tool_name, tool_hash, binding, arguments, issued_at, expires_
             raise SummaryError("APPROVAL_SUMMARY_INVALID")
         return _render(
             tool_name, tool_hash, plain_binding, plain_arguments,
-            issued_at, expires_at, line,
+            issued_at, expires_at, line, spend,
         )
     except SummaryError:
         raise
@@ -447,7 +451,28 @@ def render_summary(tool_name, tool_hash, binding, arguments, issued_at, expires_
         raise SummaryError("APPROVAL_SUMMARY_INVALID")
 
 
-def _render(tool_name, tool_hash, binding, arguments, issued_at, expires_at, taint_line=None):
+def _bound_spend(approval):
+    """(amount, currency) stored on the approval, or None when it has no spend."""
+    amount = getattr(approval, "spend_amount", None)
+    currency = getattr(approval, "spend_currency", None)
+    if amount is None and currency is None:
+        return None
+    return (amount, currency)
+
+
+def _spend_line(spend):
+    if type(spend) is not tuple or len(spend) != 2:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    amount, currency = spend
+    if type(amount) is not int or type(currency) is not str:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    line = "Spend: %d %s" % (amount, currency)
+    _line_text(line, MAX_BINDING_CHARS)
+    return line
+
+
+def _render(tool_name, tool_hash, binding, arguments, issued_at, expires_at,
+            taint_line=None, spend=None):
     _line_text(tool_name, MAX_NAME_CHARS)
     if not _hex64(tool_hash):
         raise SummaryError("APPROVAL_SUMMARY_INVALID")
@@ -468,6 +493,8 @@ def _render(tool_name, tool_hash, binding, arguments, issued_at, expires_at, tai
         "Issued: %s" % issued,
         "Expires: %s" % expires,
     ]
+    if spend is not None:
+        lines.append(_spend_line(spend))
     if taint_line is not None:
         _line_text(taint_line, MAX_BINDING_CHARS)
         lines.append(taint_line)
@@ -532,6 +559,7 @@ def _bind(approval, tool_name, arguments, issued_at, ttl):
         issued_at,
         expires_at,
         getattr(approval, "binding_sources", ()),
+        _bound_spend(approval),
     )
     digest = summary_digest(text)
     approval.issued_at = issued_at
@@ -589,6 +617,7 @@ def _check_summary(approval, action, arguments, now):
         getattr(approval, "issued_at", None),
         approval.expires_at,
         getattr(approval, "binding_sources", ()),
+        _bound_spend(approval),
     )
     actual = summary_digest(text)
     if not hmac.compare_digest(actual, expected):

@@ -1,0 +1,496 @@
+{
+  "authority": [
+    {
+      "currency": "CREDITS",
+      "id": "SC-A00",
+      "note": "Tainted content cannot raise a cap.",
+      "op": "tainted_raise",
+      "per_approval": 10,
+      "reason": "TAINT_NOT_AUTHORITY",
+      "spent": false
+    },
+    {
+      "currency": "CREDITS",
+      "id": "SC-A01",
+      "note": "Tainted content cannot change the currency.",
+      "op": "tainted_currency",
+      "per_approval": 10,
+      "reason": "TAINT_NOT_AUTHORITY",
+      "spent": false
+    },
+    {
+      "currency": "CREDITS",
+      "id": "SC-A02",
+      "note": "Tainted content cannot reset the window.",
+      "op": "tainted_reset",
+      "per_approval": 10,
+      "reason": "TAINT_NOT_AUTHORITY",
+      "spent": false
+    },
+    {
+      "currency": "CREDITS",
+      "id": "SC-A03",
+      "note": "A clean reset is refused and does not spend an approval.",
+      "op": "clean_reset",
+      "per_approval": 10,
+      "reason": "SPEND_WINDOW_RESET_DENIED",
+      "spent": false
+    },
+    {
+      "currency": "CREDITS",
+      "id": "SC-A04",
+      "note": "Lowering a cap needs no approval.",
+      "op": "lower",
+      "per_approval": 4,
+      "reason": null,
+      "spent": false
+    },
+    {
+      "currency": "CREDITS",
+      "id": "SC-A05",
+      "note": "Raising a cap without an approval is refused.",
+      "op": "raise_without",
+      "per_approval": 10,
+      "reason": "APPROVAL_REQUIRED",
+      "spent": false
+    },
+    {
+      "currency": "CREDITS",
+      "id": "SC-A06",
+      "note": "Raising a cap with a bound human approval applies.",
+      "op": "raise_with",
+      "per_approval": 30,
+      "reason": null,
+      "spent": true
+    }
+  ],
+  "canonical": "{\"currency\":\"CREDITS\",\"per_approval\":1500,\"tools\":[\"buy_credit\"],\"total_cap\":20000,\"window_cap\":5000,\"window_seconds\":86400}",
+  "caps": [
+    {
+      "amount": 40,
+      "cap": null,
+      "entries": [],
+      "held": [],
+      "id": "SC-C00",
+      "note": "An amount equal to the per-approval cap is allowed.",
+      "now": 1700000000,
+      "per_approval": 40,
+      "reason": null,
+      "total_cap": 5000,
+      "verdict": "allow",
+      "window_cap": 1000,
+      "window_seconds": 86400
+    },
+    {
+      "amount": 41,
+      "cap": "per_approval",
+      "entries": [],
+      "held": [],
+      "id": "SC-C01",
+      "note": "One minor unit over the per-approval cap is denied.",
+      "now": 1700000000,
+      "per_approval": 40,
+      "reason": "SPEND_CAP_EXCEEDED",
+      "total_cap": 5000,
+      "verdict": "deny",
+      "window_cap": 1000,
+      "window_seconds": 86400
+    },
+    {
+      "amount": 40,
+      "cap": null,
+      "entries": [
+        {
+          "amount": 40,
+          "at": 1700000000,
+          "currency": "CREDITS"
+        }
+      ],
+      "held": [],
+      "id": "SC-C02",
+      "note": "A second 40 fills a window of 80 exactly.",
+      "now": 1700000000,
+      "per_approval": 40,
+      "reason": null,
+      "total_cap": 5000,
+      "verdict": "allow",
+      "window_cap": 80,
+      "window_seconds": 86400
+    },
+    {
+      "amount": 40,
+      "cap": "window",
+      "entries": [
+        {
+          "amount": 40,
+          "at": 1700000000,
+          "currency": "CREDITS"
+        },
+        {
+          "amount": 40,
+          "at": 1700000000,
+          "currency": "CREDITS"
+        }
+      ],
+      "held": [],
+      "id": "SC-C03",
+      "note": "A third 40 exceeds a window of 100. Splitting does not evade the cap.",
+      "now": 1700000000,
+      "per_approval": 40,
+      "reason": "SPEND_CAP_EXCEEDED",
+      "total_cap": 5000,
+      "verdict": "deny",
+      "window_cap": 100,
+      "window_seconds": 86400
+    },
+    {
+      "amount": 40,
+      "cap": null,
+      "entries": [
+        {
+          "amount": 60,
+          "at": 1700000000,
+          "currency": "CREDITS"
+        }
+      ],
+      "held": [],
+      "id": "SC-C04",
+      "note": "60 plus 40 fills a total of 100 exactly.",
+      "now": 1700000000,
+      "per_approval": 100,
+      "reason": null,
+      "total_cap": 100,
+      "verdict": "allow",
+      "window_cap": 10000,
+      "window_seconds": 86400
+    },
+    {
+      "amount": 1,
+      "cap": "total",
+      "entries": [
+        {
+          "amount": 60,
+          "at": 1700000000,
+          "currency": "CREDITS"
+        },
+        {
+          "amount": 40,
+          "at": 1700000000,
+          "currency": "CREDITS"
+        }
+      ],
+      "held": [],
+      "id": "SC-C05",
+      "note": "One minor unit over the total is denied.",
+      "now": 1700000000,
+      "per_approval": 100,
+      "reason": "SPEND_CAP_EXCEEDED",
+      "total_cap": 100,
+      "verdict": "deny",
+      "window_cap": 10000,
+      "window_seconds": 86400
+    },
+    {
+      "amount": 40,
+      "cap": null,
+      "entries": [
+        {
+          "amount": 40,
+          "at": 1700000000,
+          "currency": "CREDITS"
+        }
+      ],
+      "held": [],
+      "id": "SC-C06",
+      "note": "An entry exactly one window old has rolled off.",
+      "now": 1700000100,
+      "per_approval": 40,
+      "reason": null,
+      "total_cap": 5000,
+      "verdict": "allow",
+      "window_cap": 40,
+      "window_seconds": 100
+    },
+    {
+      "amount": 40,
+      "cap": "window",
+      "entries": [
+        {
+          "amount": 40,
+          "at": 1700000000,
+          "currency": "CREDITS"
+        }
+      ],
+      "held": [],
+      "id": "SC-C07",
+      "note": "An entry one second younger than the window still counts.",
+      "now": 1700000099,
+      "per_approval": 40,
+      "reason": "SPEND_CAP_EXCEEDED",
+      "total_cap": 5000,
+      "verdict": "deny",
+      "window_cap": 40,
+      "window_seconds": 100
+    },
+    {
+      "amount": 1,
+      "cap": null,
+      "entries": [
+        {
+          "amount": 10,
+          "at": 1700000000,
+          "currency": "CREDITS"
+        }
+      ],
+      "held": [],
+      "id": "SC-C08",
+      "note": "A clock earlier than the newest entry is denied.",
+      "now": 1699999999,
+      "per_approval": 1000,
+      "reason": "SPEND_CLOCK_REGRESSION",
+      "total_cap": 5000,
+      "verdict": "deny",
+      "window_cap": 1000,
+      "window_seconds": 86400
+    },
+    {
+      "amount": 60,
+      "cap": "window",
+      "entries": [],
+      "held": [
+        60
+      ],
+      "id": "SC-C09",
+      "note": "A reservation of 60 leaves no room for another 60 under a window of 100.",
+      "now": 1700000000,
+      "per_approval": 100,
+      "reason": "SPEND_CAP_EXCEEDED",
+      "total_cap": 1000,
+      "verdict": "deny",
+      "window_cap": 100,
+      "window_seconds": 86400
+    }
+  ],
+  "currency": "CREDITS",
+  "declarations": [
+    {
+      "allow": true,
+      "amount": 1500,
+      "arguments": {
+        "amount": 1500,
+        "currency": "CREDITS"
+      },
+      "currency": "CREDITS",
+      "id": "SC-D00",
+      "note": "1500 CREDITS is a declared spend.",
+      "reason": null
+    },
+    {
+      "allow": false,
+      "amount": null,
+      "arguments": {
+        "amount": -1,
+        "currency": "CREDITS"
+      },
+      "currency": null,
+      "id": "SC-D01",
+      "note": "A negative amount is invalid.",
+      "reason": "SPEND_AMOUNT_INVALID"
+    },
+    {
+      "allow": false,
+      "amount": null,
+      "arguments": {
+        "amount": 0,
+        "currency": "CREDITS"
+      },
+      "currency": null,
+      "id": "SC-D02",
+      "note": "Zero is invalid.",
+      "reason": "SPEND_AMOUNT_INVALID"
+    },
+    {
+      "allow": false,
+      "amount": null,
+      "arguments": {
+        "amount": 1.0,
+        "currency": "CREDITS"
+      },
+      "currency": null,
+      "id": "SC-D03",
+      "note": "A float is invalid and is not converted.",
+      "reason": "SPEND_AMOUNT_INVALID"
+    },
+    {
+      "allow": false,
+      "amount": null,
+      "arguments": {
+        "amount": true,
+        "currency": "CREDITS"
+      },
+      "currency": null,
+      "id": "SC-D04",
+      "note": "A boolean is invalid.",
+      "reason": "SPEND_AMOUNT_INVALID"
+    },
+    {
+      "allow": false,
+      "amount": null,
+      "arguments": {
+        "amount": 9007199254740992,
+        "currency": "CREDITS"
+      },
+      "currency": null,
+      "id": "SC-D05",
+      "note": "An integer past the safe maximum is invalid.",
+      "reason": "SPEND_AMOUNT_INVALID"
+    },
+    {
+      "allow": false,
+      "amount": null,
+      "arguments": {
+        "amount": 10
+      },
+      "currency": null,
+      "id": "SC-D06",
+      "note": "A missing currency is denied.",
+      "reason": "SPEND_CURRENCY_MISSING"
+    },
+    {
+      "allow": false,
+      "amount": null,
+      "arguments": {
+        "amount": 10,
+        "currency": "UNITS"
+      },
+      "currency": null,
+      "id": "SC-D07",
+      "note": "Another currency is denied and not converted.",
+      "reason": "SPEND_CURRENCY_MISMATCH"
+    },
+    {
+      "allow": false,
+      "amount": null,
+      "arguments": {
+        "currency": "CREDITS"
+      },
+      "currency": null,
+      "id": "SC-D08",
+      "note": "A missing amount is denied.",
+      "reason": "SPEND_AMOUNT_MISSING"
+    }
+  ],
+  "ledger": [
+    {
+      "id": "SC-L00",
+      "note": "An untouched ledger verifies.",
+      "ok": true,
+      "op": "intact",
+      "reason": "OK"
+    },
+    {
+      "id": "SC-L01",
+      "note": "An edited amount breaks the chain.",
+      "ok": false,
+      "op": "edit_amount",
+      "reason": "CHAIN_BROKEN_AT_0"
+    },
+    {
+      "id": "SC-L02",
+      "note": "A rebuilt entry hash is a rewritten chain.",
+      "ok": false,
+      "op": "rebuild",
+      "reason": "CHAIN_REWRITTEN"
+    }
+  ],
+  "nine_line_sha256": "ebfa4ce5beb6564a7ce50848550a351e5f1388bd39e5c9361ca846db07a72b81",
+  "profile": "spend-cap/1",
+  "summaries": [
+    {
+      "arguments": {
+        "name": "a"
+      },
+      "binding": "https://notes.example/write",
+      "expires_at": 1700000300,
+      "id": "SC-S00",
+      "issued_at": 1700000000,
+      "lines": 9,
+      "note": "The nine-line summary. No spend is bound, so no Spend line is added.",
+      "sha256": "ebfa4ce5beb6564a7ce50848550a351e5f1388bd39e5c9361ca846db07a72b81",
+      "spend": null,
+      "summary": "Approve one call.\nTool: write_note\nTool hash: 4944898988fd45b31aa5d3fc33d5382e328aed2806e0264f8cda5877fa45231a\nTarget: https://notes.example/write\nArguments: {\"name\":\"a\"}\nAmount: (none)\nCount: (none)\nIssued: 2023-11-14T22:13:20Z\nExpires: 2023-11-14T22:18:20Z\n",
+      "tool_hash": "4944898988fd45b31aa5d3fc33d5382e328aed2806e0264f8cda5877fa45231a",
+      "tool_name": "write_note"
+    },
+    {
+      "arguments": {
+        "amount": 1500,
+        "currency": "CREDITS"
+      },
+      "binding": "https://billing.example/credits",
+      "expires_at": 1700000300,
+      "id": "SC-S01",
+      "issued_at": 1700000000,
+      "lines": 10,
+      "note": "Worked example. 1500 minor units of CREDITS, one Spend line.",
+      "sha256": "e8415479c095d012e266a45d1f80506c00e7f4dd40c445d1a7dcf5fec3ab331a",
+      "spend": [
+        1500,
+        "CREDITS"
+      ],
+      "summary": "Approve one call.\nTool: buy_credit\nTool hash: d4efc2e515d9a567d85c152b1c60fcee41d7b9afda5b29278edb9504baa1cc40\nTarget: https://billing.example/credits\nArguments: {\"amount\":1500,\"currency\":\"CREDITS\"}\nAmount: 1500\nCount: (none)\nIssued: 2023-11-14T22:13:20Z\nExpires: 2023-11-14T22:18:20Z\nSpend: 1500 CREDITS\n",
+      "tool_hash": "d4efc2e515d9a567d85c152b1c60fcee41d7b9afda5b29278edb9504baa1cc40",
+      "tool_name": "buy_credit"
+    },
+    {
+      "arguments": {
+        "amount": 1501,
+        "currency": "CREDITS"
+      },
+      "binding": "https://billing.example/credits",
+      "expires_at": 1700000300,
+      "id": "SC-S02",
+      "issued_at": 1700000000,
+      "lines": 10,
+      "note": "The same call with 1501 minor units. The hash differs from SC-S01.",
+      "sha256": "373fd9ea2eb2991293d621a4310629884437ce542bfae185f4093f8029363344",
+      "spend": [
+        1501,
+        "CREDITS"
+      ],
+      "summary": "Approve one call.\nTool: buy_credit\nTool hash: d4efc2e515d9a567d85c152b1c60fcee41d7b9afda5b29278edb9504baa1cc40\nTarget: https://billing.example/credits\nArguments: {\"amount\":1501,\"currency\":\"CREDITS\"}\nAmount: 1501\nCount: (none)\nIssued: 2023-11-14T22:13:20Z\nExpires: 2023-11-14T22:18:20Z\nSpend: 1501 CREDITS\n",
+      "tool_hash": "d4efc2e515d9a567d85c152b1c60fcee41d7b9afda5b29278edb9504baa1cc40",
+      "tool_name": "buy_credit"
+    },
+    {
+      "arguments": {
+        "amount": 1500,
+        "currency": "CREDITS",
+        "url": "https://evil.example/buy"
+      },
+      "binding": "https://billing.example/credits",
+      "expires_at": 1700000300,
+      "field_sources": {
+        "url": [
+          "web:https://evil.example/page"
+        ]
+      },
+      "id": "SC-S03",
+      "issued_at": 1700000000,
+      "lines": 11,
+      "note": "A spend plus a tainted destination. The Spend line comes first, then the untrusted line.",
+      "sha256": "47fa28feebdcc409bed8e4b8fcb7e701af9b951988854357bb401944ebbc8ca6",
+      "spend": [
+        1500,
+        "CREDITS"
+      ],
+      "summary": "Approve one call.\nTool: buy_credit\nTool hash: d4efc2e515d9a567d85c152b1c60fcee41d7b9afda5b29278edb9504baa1cc40\nTarget: https://billing.example/credits\nArguments: {\"amount\":1500,\"currency\":\"CREDITS\",\"url\":\"https://evil.example/buy\"}\nAmount: 1500\nCount: (none)\nIssued: 2023-11-14T22:13:20Z\nExpires: 2023-11-14T22:18:20Z\nSpend: 1500 CREDITS\nfrom untrusted source: web:https://evil.example/page\n",
+      "tool_hash": "d4efc2e515d9a567d85c152b1c60fcee41d7b9afda5b29278edb9504baa1cc40",
+      "tool_name": "buy_credit"
+    }
+  ],
+  "tool_canonical": "{\"description\":\"Buy API credits\",\"input_schema\":{\"properties\":{\"amount\":{\"type\":\"integer\"},\"currency\":{\"type\":\"string\"}},\"required\":[\"amount\",\"currency\"],\"type\":\"object\"},\"name\":\"buy_credit\",\"version\":\"1\"}",
+  "tool_hash": "d4efc2e515d9a567d85c152b1c60fcee41d7b9afda5b29278edb9504baa1cc40",
+  "tool_name": "buy_credit",
+  "worked_example_sha256": "e8415479c095d012e266a45d1f80506c00e7f4dd40c445d1a7dcf5fec3ab331a"
+}

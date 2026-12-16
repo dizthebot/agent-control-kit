@@ -22,10 +22,13 @@ The same refusal covers the other widening paths:
 | `pin_approval` and `ToolRegistry.add` | `TAINT_NOT_AUTHORITY` |
 | `EgressGate.add_hosts` and `tighten` | `TAINT_NOT_AUTHORITY` |
 | `set_taint_policy` | `TAINT_NOT_AUTHORITY` when the proposed policy is tainted |
+| `set_spend_policy` raise, currency change, or window reset | `TAINT_NOT_AUTHORITY` |
 
 A human approval is still required to add a host or to replace taint policy. The binding for a policy change is `TaintPolicy.canonical()`, and the scope name is `taint_policy`. Construction of a controller or a gate is owner setup and does not use that method. A refusal does not spend the approval. A later matching call can still spend it once. That is at-most-once per approval.
 
 A tainted target or destination can be put in front of a person. `request_approval` renders it. The human approval path is what grants the call. The tainted value is not the grant.
+
+Tainted content cannot raise a spend cap, reset the spend window, or change the spend currency. A tainted policy is refused even when the numbers are lower. A clean lower does not need an approval. See [SPEND_CAP.md](SPEND_CAP.md).
 
 ## The summary line
 

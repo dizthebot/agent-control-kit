@@ -109,6 +109,21 @@ python3 -I -S vectors/read-taint/run_vectors.py
 
 `run_taint.py` runs 16 checks. The vector run recomputes 33 published results (5 propagation cases, 5 reads, 5 summaries, 7 policy decisions, 5 authority refusals, 6 clock verdicts). See [docs/READ_TAINT.md](docs/READ_TAINT.md). These checks are not a measurement of a deployed assistant.
 
+## Spend cap
+
+A spend policy states one currency and three caps, in integer minor units: one call, a rolling window, and a total. There is no float and no conversion. A call in another currency, or a call with no currency, is denied. The example currency is `CREDITS`, a unit of API credit. A purchase is the same shape.
+
+When a tool is in that policy, the call declares an amount. The approval stores it, and the summary gains one line, `Spend: <amount> <currency>`. That line is part of the summary hash. A call whose amount differs from the approved amount is denied with `SPEND_AMOUNT_MISMATCH`. A call that would pass a cap, including many small approvals that together exceed the window, is denied with `SPEND_CAP_EXCEEDED`. A denial does not spend the approval and does not append to the ledger. A released call is at-most-once per approval.
+
+The ledger is append-only and hash-chained. An edited or rebuilt history is detected. Two checks that run at the same time share one lock, so they cannot both pass when together they would exceed a cap. Tainted content cannot raise a cap, reset the window, or change the currency. Raising a cap uses the same human-approval grant as a taint policy change. Lowering a cap does not. The trial scripts load the repository harness, so a spend policy on that controller uses this check.
+
+```sh
+python3 -I -S run_spend_cap.py
+python3 -I -S vectors/spend-cap/run_vectors.py
+```
+
+`run_spend_cap.py` runs 43 checks. The vector run recomputes 33 published results (4 summaries, 9 declarations, 10 cap decisions, 7 authority operations, 3 ledger verdicts). See [docs/SPEND_CAP.md](docs/SPEND_CAP.md). These checks are not a measurement of a deployed assistant.
+
 ## Integrity
 
 `sha256sum -c SHA256SUMS`
