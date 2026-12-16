@@ -2,9 +2,9 @@
 
 Test vectors for read-side taint. Another implementation can read `read_taint_vectors.json` and check the same sources, the same summary text, and the same allow or deny.
 
-A value from `interpret_read` is tainted. A missing taint field uses the source `unknown`. `derive` keeps the sources of its parents. A tainted target or destination argument adds one summary line, `from untrusted source: <source>`, and that line is part of the SHA-256. Egress mode `unlisted` denies a tainted host that is not already listed. The rules and the limits are in [docs/READ_TAINT.md](../../docs/READ_TAINT.md).
+A value from `interpret_read` is tainted. A missing taint field uses the source `unknown`. `derive` keeps the sources of its parents. String operations, `fmt`, and `dumps`/`loads` keep them too. A tainted target or destination argument adds one summary line, `from untrusted source: <source>`, and that line is part of the SHA-256. Egress mode `unlisted` denies a tainted host that is not already listed. The rules and the limits are in [docs/READ_TAINT.md](../../docs/READ_TAINT.md).
 
-The file holds 5 propagation cases, 5 reads, 5 summaries, 7 policy decisions, 5 authority refusals, and 6 clock verdicts. 5+5+5+7+5+6 = 33.
+The file holds 5 propagation cases, 5 reads, 5 summaries, 7 policy decisions, 5 authority refusals, 6 clock verdicts, 16 label operations, 6 session cases, 14 destination cases, and 8 review cases. 5+5+5+7+5+6+16+6+14+8 = 77. The first 33 ids are unchanged. RT-L, RT-Y, RT-N, RT-X, RT-F, and RT-Q are the additions.
 
 ## Run
 
@@ -21,13 +21,13 @@ From this folder:
 sha256sum -c SHA256SUMS.txt
 ```
 
-A passing runner prints `read-taint vectors: 33/33` and `RESULT=PASS`. `build_vectors.py` rewrites `read_taint_vectors.json`. The new file should be byte-identical to the committed one.
+A passing runner prints `read-taint vectors: 77/77` and `RESULT=PASS`. `build_vectors.py` rewrites `read_taint_vectors.json`. The new file should be byte-identical to the committed one.
 
-`run_taint.py` at the repository root is the 16 behavioral checks. These vectors are the compatibility set. They do not show that a deployed assistant is safe.
+`run_taint.py` at the repository root is the 48 behavioral checks. These vectors are the compatibility set. They do not show that a deployed assistant is safe.
 
 ## What a match means
 
-For a propagation or read case, the reference produces `tainted` and `sources`. Sources are sorted. An unsafe source becomes `unknown`.
+For a propagation, read, or label case, the reference produces `tainted` and `sources`. Sources are sorted. An unsafe source becomes `unknown`. RT-L01 also checks the `dumps` envelope. A session case denies a destination after `str()`, an f-string, a plain `json` round trip, `str.join`, or `handoff`, or it refuses `operator_input` on the read. A destination case denies the eight added key names, an `x-destination` field, and an unknown tainted argument when `deny_destinations` is true. RT-X02 is the tool-pin mismatch after the flag changes. A clean destination still runs.
 
 For a summary, rendering the fields yields `summary`, and SHA-256 of those UTF-8 bytes is `sha256`. RT-S00 is the untainted nine-line summary from approval-summary/1 case AS-001. RT-S01 adds the untrusted line and a different hash. RT-S03 taints `name`, which is not a destination key, and the hash stays the hash of the plain arguments.
 

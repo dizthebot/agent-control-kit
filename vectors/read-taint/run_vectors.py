@@ -12,16 +12,19 @@ import os
 import sys
 
 sys.dont_write_bytecode = True
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, HERE)
 
 from harness import Approval, request_approval, review_for_approval
 from tool_pin import SummaryError, Tool, check_approval_summary, pin_approval
 from tool_pin import render_summary, summary_digest
 from taint import (
-    TaintError, derive, egress_taint_decision, interpret_read, is_tainted,
-    label, operator_input, sources_of, tag,
+    DESTINATION_KEYS, TaintError, derive, egress_taint_decision, interpret_read,
+    is_tainted, label, operator_input, sources_of, tag,
 )
+import replay
 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -200,6 +203,9 @@ def main():
     if doc.get("default_policy") != {"deny_destinations": False, "egress": "unlisted"}:
         print("FAIL default policy")
         return 1
+    if set(doc.get("destination_keys") or []) != set(DESTINATION_KEYS):
+        print("FAIL destination keys")
+        return 1
     passed = 0
     total = 0
     for item in doc["propagation"]:
@@ -220,6 +226,18 @@ def main():
     for item in doc["clock"]:
         total += 1
         passed += int(check_clock(item, doc["summary_base"]))
+    for item in doc["labels"]:
+        total += 1
+        passed += int(replay.check_label(item))
+    for item in doc["sessions"]:
+        total += 1
+        passed += int(replay.check_behavior(item))
+    for item in doc["destinations"]:
+        total += 1
+        passed += int(replay.check_behavior(item))
+    for item in doc.get("review") or []:
+        total += 1
+        passed += int(replay.check_behavior(item))
     print("read-taint vectors: %d/%d" % (passed, total))
     print("RESULT=" + ("PASS" if passed == total else "FAIL"))
     return 0 if passed == total else 1

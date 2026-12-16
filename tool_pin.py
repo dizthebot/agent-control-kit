@@ -3,7 +3,12 @@
 An approval may carry tool_hash next to its action binding. The hash is
 SHA-256 of the tool name, description, input schema, and version, as
 canonical JSON: object keys sorted by Unicode code point, no extra
-whitespace, UTF-8.
+whitespace, UTF-8. A property inside that schema may set "x-destination"
+to true. The flag is a schema key, so it is already in this hash. The
+canonical object does not gain another field. A schema with no
+x-destination key is byte-identical to the hash this profile published
+before that flag existed. Changing the flag after pinning is a different
+schema, and execute denies it with TOOL_HASH_MISMATCH.
 
 At execution the hash is computed again from the tool definition the
 registry returns for that action. A different definition, a missing tool,
@@ -442,7 +447,7 @@ def _argument_line(arguments):
 
 
 def render_summary(tool_name, tool_hash, binding, arguments, issued_at, expires_at,
-                   binding_sources=(), spend=None):
+                   binding_sources=(), spend=None, session=None, schema=None):
     """Plain-language summary. The hash of this text is what the human approved.
 
     The text is nine lines and a trailing newline. A bound spend adds one
@@ -457,7 +462,9 @@ def render_summary(tool_name, tool_hash, binding, arguments, issued_at, expires_
     from taint import TaintError, summary_line, summary_sources, untaint
     try:
         try:
-            sources = summary_sources(binding, arguments, binding_sources)
+            sources = summary_sources(
+                binding, arguments, binding_sources, session=session, schema=schema,
+            )
             line = summary_line(sources)
             plain_binding = untaint(binding)
             plain_arguments = untaint(arguments)
@@ -550,7 +557,8 @@ def summary_digest(text):
     return hashlib.sha256(raw).hexdigest()
 
 
-def bind_summary(approval, tool_name, arguments, issued_at, ttl=None):
+def bind_summary(approval, tool_name, arguments, issued_at, ttl=None,
+                 session=None, schema=None):
     """Store issued_at, expires_at, and the summary hash. Does not spend the approval.
 
     expires_at is issued_at plus ttl. The default ttl is 300 seconds. The
@@ -559,7 +567,7 @@ def bind_summary(approval, tool_name, arguments, issued_at, ttl=None):
     """
     from taint import TaintError
     try:
-        return _bind(approval, tool_name, arguments, issued_at, ttl)
+        return _bind(approval, tool_name, arguments, issued_at, ttl, session, schema)
     except TaintError:
         raise
     except SummaryError:
@@ -568,7 +576,7 @@ def bind_summary(approval, tool_name, arguments, issued_at, ttl=None):
         raise SummaryError("APPROVAL_SUMMARY_INVALID")
 
 
-def _bind(approval, tool_name, arguments, issued_at, ttl):
+def _bind(approval, tool_name, arguments, issued_at, ttl, session=None, schema=None):
     from taint import TAINT_NOT_AUTHORITY, TaintError, contains_taint, is_tainted
     if approval is None:
         raise SummaryError("APPROVAL_SUMMARY_INVALID")
@@ -591,6 +599,8 @@ def _bind(approval, tool_name, arguments, issued_at, ttl):
         expires_at,
         getattr(approval, "binding_sources", ()),
         _bound_spend(approval),
+        session=session,
+        schema=schema,
     )
     digest = summary_digest(text)
     approval.issued_at = issued_at
@@ -612,7 +622,8 @@ def read_clock(clock):
     return value
 
 
-def check_approval_summary(approval, action, arguments, now, revocation=None):
+def check_approval_summary(approval, action, arguments, now, revocation=None,
+                           session=None, schema=None):
     """Re-render the summary from this call. Raise SummaryError on any problem.
 
     Does not spend the approval. A missing expires_at is
@@ -626,14 +637,14 @@ def check_approval_summary(approval, action, arguments, now, revocation=None):
     """
     _deny_revoked(revocation, approval, SummaryError)
     try:
-        _check_summary(approval, action, arguments, now)
+        _check_summary(approval, action, arguments, now, session, schema)
     except SummaryError:
         raise
     except Exception:
         raise SummaryError("APPROVAL_SUMMARY_INVALID")
 
 
-def _check_summary(approval, action, arguments, now):
+def _check_summary(approval, action, arguments, now, session=None, schema=None):
     if approval is None:
         raise SummaryError("APPROVAL_SUMMARY_INVALID")
     expected = getattr(approval, "summary_hash", None)
@@ -652,6 +663,8 @@ def _check_summary(approval, action, arguments, now):
         approval.expires_at,
         getattr(approval, "binding_sources", ()),
         _bound_spend(approval),
+        session=session,
+        schema=schema,
     )
     actual = summary_digest(text)
     if not hmac.compare_digest(actual, expected):

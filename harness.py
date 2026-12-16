@@ -27,8 +27,11 @@ behavior. A tainted destination on that path is still denied, because the
 summary line was not shown.
 
 Read-side taint (taint.py) labels values from a read or a tool result.
-A tainted target or destination adds one summary line. That line is part
-of the summary hash. Tainted content does not grant or widen authority.
+String operations on that label keep it. A tainted target or destination
+adds one summary line. That line is part of the summary hash. A session,
+off unless the caller opens one, treats a later unmarked destination as
+tainted after a tainted read. Tainted content does not grant or widen
+authority.
 
 A spend policy (spend.py) is optional for a call that did not bind a spend.
 An approval that stores a spend is denied when this controller has no
@@ -142,7 +145,8 @@ def _wall_clock():
 
 
 def request_approval(scope, tool, arguments, binding=None, note="",
-                     issued_at=None, ttl=None, clock=None, spend_policy=None):
+                     issued_at=None, ttl=None, clock=None, spend_policy=None,
+                     session=None):
     """Pin the tool, render the summary, and store its hash and expiry.
 
     Returns (approval, summary_text). The text is what the human reads.
@@ -153,7 +157,8 @@ def request_approval(scope, tool, arguments, binding=None, note="",
     """
     from spend import parse_spend, policy_has_taint
     from taint import TAINT_NOT_AUTHORITY, TaintError, contains_taint, is_tainted
-    from taint import scope_has_taint
+    from taint import current_session, scope_has_taint, tool_input_schema
+    from taint import validate_destination_schema
     from tool_pin import SummaryError, bind_summary, pin_approval, read_clock
     if (is_tainted(note) or contains_taint(note) or scope_has_taint(scope)
             or is_tainted(tool) or contains_taint(tool)
@@ -184,7 +189,14 @@ def request_approval(scope, tool, arguments, binding=None, note="",
             amount, currency = parse_spend(arguments, spend_policy)
             approval.spend_amount = amount
             approval.spend_currency = currency
-    text = bind_summary(approval, name, arguments, issued_at, ttl)
+    if session is None:
+        session = current_session()
+    schema = tool_input_schema(tool)
+    validate_destination_schema(schema)
+    text = bind_summary(
+        approval, name, arguments, issued_at, ttl,
+        session=session, schema=schema,
+    )
     return approval, text
 
 
@@ -257,7 +269,7 @@ class Controller:
     def __init__(self, log, egress=None, tools=None, clock=None,
                  unsafe_legacy_execute=False, taint_policy=None,
                  spend_policy=None, spend_ledger=None, revocation=None,
-                 used_store=None):
+                 used_store=None, taint_session=None):
         from spend import SPEND_LEDGER_INVALID, SPEND_POLICY_INVALID, policy_has_taint
         from taint import TAINT_NOT_AUTHORITY, TAINT_POLICY_INVALID, TaintError
         from taint import TaintPolicy, is_tainted
@@ -291,6 +303,10 @@ class Controller:
             if not isinstance(used_store, UsedApprovalStore):
                 raise UsedStoreError(STORE_INVALID)
         self.used_store = used_store
+        self.taint_session = taint_session
+        if taint_session is not None:
+            from taint import arm_required_reads
+            arm_required_reads()
         if taint_policy is None:
             self.taint_policy = TaintPolicy()
         elif is_tainted(taint_policy):
@@ -311,7 +327,9 @@ class Controller:
             self._block("egress_emit", "EGRESS_NOT_CONFIGURED")
         return self.egress.emit(text, approval=approval)
 
-    def execute(self, agent, action, params, approval):
+    def execute(self, agent, action, params, approval, session=None):
+        session = self._resolve_session(session)
+        self._check_destination_schema(action)
         if approval is None or approval.issuer != "human":
             self._block(action, "NOT_HUMAN_APPROVED")
         if action not in approval.scope:
@@ -325,8 +343,8 @@ class Controller:
         if spending:
             self._match_spend(action, params, approval)
         if not self.unsafe_legacy_execute:
-            self._check_summary(action, params, approval)
-        self._check_destination_taint(action, params, approval)
+            self._check_summary(action, params, approval, session)
+        self._check_destination_taint(action, params, approval, session)
         self._check_revocation(action, approval)
         if spending:
             self._commit_spend(action, approval)
@@ -369,13 +387,45 @@ class Controller:
                 extra["actual"] = exc.actual
             self._block(action, exc.reason, extra or None)
 
-    def _check_summary(self, action, params, approval):
+    def _check_destination_schema(self, action):
+        from taint import TaintError, validate_destination_schema
+        try:
+            validate_destination_schema(self._tool_schema(action))
+        except TaintError as exc:
+            self._block(action, exc.reason)
+
+    def _resolve_session(self, session):
+        if session is not None:
+            return session
+        if self.taint_session is not None:
+            return self.taint_session
+        from taint import current_session
+        return current_session()
+
+    def _tool_schema(self, action):
+        from taint import tool_input_schema
+        tools = self.tools
+        if tools is None:
+            return None
+        getter = getattr(tools, "get", None)
+        if not callable(getter):
+            return None
+        try:
+            found = getter(action)
+        except Exception:
+            return None
+        if found is None:
+            return None
+        return tool_input_schema(found)
+
+    def _check_summary(self, action, params, approval, session=None):
         """Re-render the summary and check the expiry. A deny does not spend."""
         from tool_pin import SummaryError, check_approval_summary, read_clock
         try:
             now = read_clock(self.clock)
             check_approval_summary(
                 approval, action, params, now, revocation=self.revocation,
+                session=session, schema=self._tool_schema(action),
             )
         except SummaryError as exc:
             extra = {}
@@ -543,24 +593,35 @@ class Controller:
             self.egress.taint_policy = policy
         return policy
 
-    def _check_destination_taint(self, action, params, approval):
+    def _check_destination_taint(self, action, params, approval, session=None):
         """Deny a tainted destination when the summary line was not part of the grant.
 
         The default policy does not deny an execute after the summary matched.
         deny_destinations=True denies it and does not spend the approval.
-        unsafe_legacy_execute skips the summary, so a tainted destination is
-        denied there too.
+        The same flag treats a tainted argument whose role is unknown as a
+        destination. unsafe_legacy_execute skips the summary, so a tainted
+        destination is denied there too. A session that has seen a tainted
+        read treats an unmarked destination argument as tainted.
         """
-        from taint import destination_sources, sources_of
+        from taint import destination_sources, sources_of, unknown_tainted_sources
+        from taint import honors_operator
+        schema = self._tool_schema(action)
         try:
             found = []
-            found.extend(destination_sources(params))
-            found.extend(sources_of(getattr(approval, "binding", None)))
+            found.extend(destination_sources(params, schema=schema, session=session))
+            binding = getattr(approval, "binding", None)
+            found.extend(sources_of(binding))
+            if session is not None and getattr(session, "tainted", False) is True:
+                if not honors_operator(binding, session):
+                    found.extend(getattr(session, "sources", ()) or ("unknown",))
             extra = getattr(approval, "binding_sources", ())
             if type(extra) is tuple or type(extra) is list:
                 found.extend(extra)
             else:
                 found.append("unknown")
+            policy = self.taint_policy
+            if policy is not None and getattr(policy, "deny_destinations", False) is True:
+                found.extend(unknown_tainted_sources(params, schema))
             sources = tuple(sorted(set(found)))
         except Exception:
             self._block(action, "TAINTED_DESTINATION")

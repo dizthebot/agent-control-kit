@@ -15,7 +15,7 @@ The hashed value is one JSON object with exactly these fields:
 | `input_schema` | object | The schema. A boolean, an array, or any other JSON type in this position is rejected. |
 | `version` | string | 1 to 64 characters, with the same whitespace and control rules as `name`. The number `1` and the boolean `true` are rejected. The string `"1"` is a version. |
 
-Any other key on the tool object is not part of the hash. A key inside `input_schema` is part of the hash.
+Any other key on the tool object is not part of the hash. A key inside `input_schema` is part of the hash. A property may set `x-destination` to true. That key is inside the schema, so it is already part of the hash. The canonical object does not gain another field. A schema with no `x-destination` key hashes as it did before. Changing the flag after pinning is a different schema.
 
 ## Canonical JSON
 
