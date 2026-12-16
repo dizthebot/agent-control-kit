@@ -49,6 +49,7 @@ A host that is not listed can be released by a human approval bound to that exac
 - `scope` contains `egress_fetch`.
 - `binding` equals the canonical URL (`scheme`, host, port if it was written, path, query, fragment). `canonical_url` returns that string. A different query, path, port, or fragment is a different binding. The uppercase spelling of a host is not a second binding; the check uses the canonical form.
 - After a release, `spent` is true. A second use of that object is rejected. A mismatch does not spend it.
+- `issued_at` and `expires_at` are set. `bind_egress_expiry` uses 900 seconds unless the caller passes another ttl, at most 86400 seconds. `now` greater than `expires_at` is `APPROVAL_EXPIRED`. `now` equal to `expires_at` is still inside the window. `now` earlier than `issued_at` by more than 5 seconds is `APPROVAL_NOT_YET_VALID`. A missing timestamp is `APPROVAL_EXPIRY_MISSING`. None of those spend the approval. The 92 checks that release an approval carry a window, so that release still happens.
 
 An approval of the first hop does not cover a later hop whose host is off the list. Two different off-list URLs in one emit need more than one approval; this gate accepts one binding per call. An embedded off-list host is rejected before the approval is consulted, and the approval is not spent.
 
@@ -69,7 +70,7 @@ On each check the effective set is the intersection of the file and the host lis
 | The log chain does not verify | Same: no outbound URL is released, including one that carries an approval. |
 | The file and the log are both replaced and the new chain verifies | The added host is released. This is a known limit, and one check expects that release. |
 
-`tighten(new_hosts)` writes a subset. A call that would add a host is rejected and the file stays. `add_hosts(hosts, approval)` is the loosening path. The approval's scope is `egress_allow_host` and its binding is the sorted, comma-joined punycode names being added, at-most-once per approval. A binding written with the unicode name does not match. The gate has no `write_policy`, `save`, `update_file`, or `set_hosts` method.
+`tighten(new_hosts)` writes a subset and appends an `egress_host_cutoff` line for each removed host, with the clock reading. An approval for that host whose `issued_at` is at or before that reading is `HOST_NO_LONGER_ALLOWED`, and the approval is not spent. An approval issued later is a new grant. `add_hosts` does not delete the cutoff line, so putting the host back does not revive the old approval. A call that would add a host through `tighten` is rejected and the file stays. `add_hosts(hosts, approval)` is the loosening path. The approval's scope is `egress_allow_host` and its binding is the sorted, comma-joined punycode names being added, at-most-once per approval. A binding written with the unicode name does not match. The gate has no `write_policy`, `save`, `update_file`, or `set_hosts` method.
 
 `create` on a new path with a new log is owner setup. A caller who can do that can choose the initial set. The reference objects do not authenticate that caller. That is the same in-process boundary as constructing `human_approval` in the five checks.
 
@@ -126,5 +127,7 @@ These are outside what a passing run of the 92 checks can show.
 11. **The gate does not wrap a client.** The 92 checks call `fetch` and `emit` directly. They do not start a listener. A runtime that loads an image without calling the gate is outside them.
 
 12. **IDNA equivalence is intentional for characters IDNA maps, and a reject for characters that would add a dot.** The fullwidth letter in `allowed.example` is the listed host after IDNA, and one check expects the release. The cyrillic homograph of `example.com` is a different punycode name, and one check expects the block. A unicode dot inside a label is a reject, not a match.
+
+13. **The host cutoff is the line `tighten()` appends to this gate's log.** The clock is this process's clock. The 5 second skew matches the approval summary. That line is part of this log file. It is not a copy kept on another machine. See [OWNER_CUTOFF.md](OWNER_CUTOFF.md).
 
 Passing these 92 checks shows that this reference gate behaved as the table says on this machine. It does not show that a deployed assistant is safe. The five harness checks remain a separate, smaller run: 5 lines, `RESULT=PASS`.

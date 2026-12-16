@@ -254,13 +254,27 @@ def _lookup(tools, action):
     return found
 
 
-def check_tool_pin(approval, action, tools):
+def _deny_revoked(revocation, approval, error_type):
+    """A configured cut-off denies the call. The approval is not spent."""
+    if revocation is None:
+        return
+    from revocation import RevocationError, check_revocation
+    try:
+        check_revocation(revocation, approval)
+    except RevocationError as exc:
+        raise error_type(exc.reason)
+
+
+def check_tool_pin(approval, action, tools, revocation=None):
     """Raise ToolPinError if the live tool is not the approved definition.
 
     Does not spend the approval. A missing field, a value this profile
     cannot hash, an unknown tool, or any other hashing error is
-    TOOL_PIN_INVALID or TOOL_NOT_FOUND.
+    TOOL_PIN_INVALID or TOOL_NOT_FOUND. When revocation is set, a cut-off
+    is APPROVAL_REVOKED and an unreadable record is
+    REVOCATION_RECORD_INVALID. Neither spends the approval.
     """
+    _deny_revoked(revocation, approval, ToolPinError)
     from taint import TaintError
     try:
         _check_pin(approval, action, tools)
@@ -598,7 +612,7 @@ def read_clock(clock):
     return value
 
 
-def check_approval_summary(approval, action, arguments, now):
+def check_approval_summary(approval, action, arguments, now, revocation=None):
     """Re-render the summary from this call. Raise SummaryError on any problem.
 
     Does not spend the approval. A missing expires_at is
@@ -606,8 +620,11 @@ def check_approval_summary(approval, action, arguments, now):
     APPROVAL_SUMMARY_MISMATCH. now greater than expires_at is
     APPROVAL_EXPIRED. now equal to expires_at is still inside the window.
     now equal to issued_at minus ISSUED_CLOCK_TOLERANCE_SECONDS is inside
-    the window. now earlier than that is APPROVAL_NOT_YET_VALID.
+    the window. now earlier than that is APPROVAL_NOT_YET_VALID. When
+    revocation is set, a cut-off is APPROVAL_REVOKED and an unreadable
+    record is REVOCATION_RECORD_INVALID. Neither spends the approval.
     """
+    _deny_revoked(revocation, approval, SummaryError)
     try:
         _check_summary(approval, action, arguments, now)
     except SummaryError:

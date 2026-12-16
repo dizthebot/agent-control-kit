@@ -1,0 +1,177 @@
+{
+  "cases": [
+    {
+      "id": "OC-01",
+      "note": "An approval with an empty cut-off record still runs.",
+      "op": "active",
+      "reason": null,
+      "spent": true,
+      "verdict": "allow"
+    },
+    {
+      "id": "OC-02",
+      "note": "Revoking that approval id denies the call and does not spend it.",
+      "op": "revoke_id",
+      "reason": "APPROVAL_REVOKED",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "id": "OC-03",
+      "note": "A different approval id is not revoked.",
+      "op": "sibling",
+      "reason": null,
+      "spent": true,
+      "verdict": "allow"
+    },
+    {
+      "id": "OC-04",
+      "note": "revoke-all-before denies an approval issued one second earlier.",
+      "op": "before_earlier",
+      "reason": "APPROVAL_REVOKED",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "id": "OC-05",
+      "note": "An approval issued at the cut-off timestamp is not covered.",
+      "op": "before_equal",
+      "reason": null,
+      "spent": true,
+      "verdict": "allow"
+    },
+    {
+      "id": "OC-06",
+      "note": "An approval with no issued_at is denied once a revoke-all-before exists.",
+      "op": "before_missing",
+      "reason": "APPROVAL_REVOKED",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "id": "OC-07",
+      "note": "A later revoke-all-before with a smaller timestamp does not revive.",
+      "op": "before_does_not_shrink",
+      "reason": "APPROVAL_REVOKED",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "id": "OC-08",
+      "note": "A flipped byte in the record fails closed.",
+      "op": "tamper",
+      "reason": "REVOCATION_RECORD_INVALID",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "id": "OC-09",
+      "note": "A rebuilt line whose hash matches the new bytes fails closed in this process.",
+      "op": "rewrite",
+      "reason": "REVOCATION_RECORD_INVALID",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "id": "OC-10",
+      "note": "delete is refused and the approval stays revoked.",
+      "op": "append_only",
+      "reason": "REVOCATION_RECORD_IS_APPEND_ONLY",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "id": "OC-11",
+      "note": "A delegated grant writes nothing and is not spent.",
+      "op": "bad_grant",
+      "reason": "NOT_HUMAN_APPROVED",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "id": "OC-12",
+      "note": "An egress approval one second past expiry is denied and not spent.",
+      "op": "egress_expired",
+      "reason": "APPROVAL_EXPIRED",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "id": "OC-13",
+      "note": "An egress approval six seconds before issued_at is not yet valid.",
+      "op": "egress_not_yet",
+      "reason": "APPROVAL_NOT_YET_VALID",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "id": "OC-14",
+      "note": "An egress approval five seconds before issued_at is still inside the window.",
+      "op": "egress_skew",
+      "reason": null,
+      "spent": true,
+      "verdict": "allow"
+    },
+    {
+      "id": "OC-15",
+      "note": "An egress approval at its expiry second is still inside the window.",
+      "op": "egress_at_expiry",
+      "reason": null,
+      "spent": true,
+      "verdict": "allow"
+    },
+    {
+      "id": "OC-16",
+      "note": "tighten denies an approval issued at the removal time.",
+      "op": "tighten_old",
+      "reason": "HOST_NO_LONGER_ALLOWED",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "id": "OC-17",
+      "note": "An approval issued one second after tighten is a new grant.",
+      "op": "tighten_later",
+      "reason": null,
+      "spent": true,
+      "verdict": "allow"
+    },
+    {
+      "id": "OC-18",
+      "note": "A revoked spend does not append and is not spent.",
+      "op": "spend_revoked",
+      "reason": "APPROVAL_REVOKED",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "id": "OC-19",
+      "note": "The tool-pin check denies a revoked approval.",
+      "op": "pin_revoked",
+      "reason": "APPROVAL_REVOKED",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "id": "OC-20",
+      "note": "The approval-summary check denies a revoked approval.",
+      "op": "summary_revoked",
+      "reason": "APPROVAL_REVOKED",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "id": "OC-21",
+      "note": "The nine-line summary and the spend example keep their hashes.",
+      "op": "anchors",
+      "reason": null,
+      "spent": false,
+      "verdict": "allow"
+    }
+  ],
+  "default_egress_ttl_seconds": 900,
+  "issued_clock_tolerance_seconds": 5,
+  "nine_line_sha256": "ebfa4ce5beb6564a7ce50848550a351e5f1388bd39e5c9361ca846db07a72b81",
+  "profile": "owner-cutoff/1",
+  "spend_example_sha256": "e8415479c095d012e266a45d1f80506c00e7f4dd40c445d1a7dcf5fec3ab331a"
+}
