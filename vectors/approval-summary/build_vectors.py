@@ -79,8 +79,9 @@ def rejected(case_id, note, arguments, binding=BINDING, issued_at=ISSUED,
     try:
         render_summary(tool_name, tool_hash, binding, arguments, issued_at, expires_at)
     except SummaryError as exc:
-        if exc.reason != "APPROVAL_SUMMARY_INVALID":
-            raise SystemExit("%s raised %s" % (case_id, exc.reason))
+        reason = exc.reason
+        if reason not in ("APPROVAL_SUMMARY_INVALID", "SUMMARY_FORBIDDEN_CHAR"):
+            raise SystemExit("%s raised %s" % (case_id, reason))
     else:
         raise SystemExit("%s was accepted" % case_id)
     return {
@@ -92,7 +93,7 @@ def rejected(case_id, note, arguments, binding=BINDING, issued_at=ISSUED,
         "arguments": arguments,
         "issued_at": issued_at,
         "expires_at": expires_at,
-        "reason": "APPROVAL_SUMMARY_INVALID",
+        "reason": reason,
     }
 
 

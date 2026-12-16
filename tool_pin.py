@@ -15,12 +15,14 @@ plain text rendered from the tool name, the tool hash, the action binding,
 the arguments, and the expiry. A tainted target or destination adds one
 line, `from untrusted source: <source>`. A bound spend adds one line,
 `Spend: <amount> <currency>`, and that line is omitted when the approval
-has no spend. The hash of that text is what the human approved. At
-execution the text is rendered again from the call. A different hash is
-denied. now greater than expires_at is denied. now earlier than issued_at
-by more than ISSUED_CLOCK_TOLERANCE_SECONDS is denied. A missing field, a
-value this profile cannot render, or a clock error is denied. None of
-those denies spends the approval.
+has no spend. Every one of those fields uses the character rule in
+text_rules.py. A rejected character or a value that is not already NFC
+is denied, and the value is not rewritten. The hash of that text is what
+the human approved. At execution the text is rendered again from the
+call. A different hash is denied. now greater than expires_at is denied.
+now earlier than issued_at by more than ISSUED_CLOCK_TOLERANCE_SECONDS
+is denied. A missing field, a value this profile cannot render, or a
+clock error is denied. None of those denies spends the approval.
 
 execute() runs both checks unless the controller was built with
 unsafe_legacy_execute=True. That flag is unsafe: it skips the pin and the
@@ -29,6 +31,8 @@ summary.
 import hashlib
 import hmac
 import json
+
+from text_rules import TextRuleError, check_summary_text
 
 
 # Profile tool-pin/1. Other implementations match these limits.
@@ -328,23 +332,27 @@ def format_unix(ts):
     return "%04d-%02d-%02dT%02d:%02d:%02dZ" % (year, month, day, hour, minute, second)
 
 
+def _from_text_rule(exc):
+    """SummaryError with the same code. The message keeps the code point."""
+    err = SummaryError(exc.reason, exc.codepoint)
+    err.args = exc.args
+    return err
+
+
 def _line_text(value, limit):
     if type(value) is not str or value == "" or len(value) > limit:
         raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    _no_break(value)
     if value != value.strip():
         raise SummaryError("APPROVAL_SUMMARY_INVALID")
-    _no_break(value)
 
 
 def _no_break(value):
-    for ch in value:
-        code = ord(ch)
-        if code < 32 or code == 127 or code in (0x2028, 0x2029):
-            raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    """The shared summary character rule. The value is not rewritten."""
     try:
-        value.encode("utf-8")
-    except UnicodeEncodeError:
-        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+        check_summary_text(value)
+    except TextRuleError as exc:
+        raise _from_text_rule(exc)
 
 
 def _walk_text(value):
@@ -366,14 +374,14 @@ def _check_arguments(arguments):
     if type(arguments) is not dict:
         raise SummaryError("APPROVAL_SUMMARY_INVALID")
     try:
-        _check(arguments, 0)
-    except ToolPinError:
-        raise SummaryError("APPROVAL_SUMMARY_INVALID")
-    try:
         _walk_text(arguments)
     except SummaryError:
         raise
     except Exception:
+        raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    try:
+        _check(arguments, 0)
+    except ToolPinError:
         raise SummaryError("APPROVAL_SUMMARY_INVALID")
 
 
@@ -441,12 +449,16 @@ def render_summary(tool_name, tool_hash, binding, arguments, issued_at, expires_
             plain_arguments = untaint(arguments)
         except TaintError:
             raise SummaryError("APPROVAL_SUMMARY_INVALID")
+        except TextRuleError as exc:
+            raise _from_text_rule(exc)
         return _render(
             tool_name, tool_hash, plain_binding, plain_arguments,
             issued_at, expires_at, line, spend,
         )
     except SummaryError:
         raise
+    except TextRuleError as exc:
+        raise _from_text_rule(exc)
     except Exception:
         raise SummaryError("APPROVAL_SUMMARY_INVALID")
 
@@ -461,11 +473,16 @@ def _bound_spend(approval):
 
 
 def _spend_line(spend):
+    """The Spend line. The currency and the line use the summary character rule."""
     if type(spend) is not tuple or len(spend) != 2:
         raise SummaryError("APPROVAL_SUMMARY_INVALID")
     amount, currency = spend
     if type(amount) is not int or type(currency) is not str:
         raise SummaryError("APPROVAL_SUMMARY_INVALID")
+    try:
+        check_summary_text(currency)
+    except TextRuleError as exc:
+        raise _from_text_rule(exc)
     line = "Spend: %d %s" % (amount, currency)
     _line_text(line, MAX_BINDING_CHARS)
     return line

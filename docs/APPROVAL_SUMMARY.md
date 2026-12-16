@@ -33,9 +33,9 @@ Nine lines, each ended by `\n`. The hash is SHA-256 over those UTF-8 bytes.
 | Line | Rule |
 |---|---|
 | `Approve one call.` | Fixed sentence. |
-| `Tool` | The tool name. 1 to 128 characters. Leading and trailing whitespace is rejected, not trimmed. Characters U+0000 through U+001F, U+007F, U+2028, and U+2029 are rejected. |
+| `Tool` | The tool name. 1 to 128 characters. Leading and trailing whitespace is rejected, not trimmed. The character rule below applies. |
 | `Tool hash` | 64 lowercase hex characters. Uppercase is rejected, not folded. |
-| `Target` | The exact `binding` string, 1 to 4096 characters, with the same whitespace and break rules as the tool name. `None` is the line `Target: (none)`. An empty string is rejected. The string is not rewritten. |
+| `Target` | The exact `binding` string, 1 to 4096 characters, with the same whitespace and character rules as the tool name. `None` is the line `Target: (none)`. An empty string is rejected. The string is not rewritten. |
 | `Arguments` | Canonical JSON of the argument object: object keys sorted by Unicode code point, no extra whitespace, non-ASCII kept as UTF-8. An empty object is the line `Arguments: (none)`, not `Arguments: {}`. |
 | `Amount` | Canonical JSON of the value under the key `amount`, or `(none)` when that key is absent. The integer 2 is `2`. The string 2 is `"2"`. The integer 0 is `0`, not `(none)`. |
 | `Count` | The same rule for the key `count`. |
@@ -53,6 +53,18 @@ A bound spend adds one line, `Spend: <amount> <currency>`, after Expires and bef
 The rendered summary is at most 8192 bytes. AS-025 is 8191 bytes and is accepted: a 4096-character target and an `amount` of 1933 `m` characters. AS-R22 is the next `amount` length, 1934 `m` characters, and is rejected. A target of 4096 characters is accepted (AS-022). 4097 characters is rejected (AS-R20).
 
 A number stored under any key other than `amount` or `count` appears only in the Arguments line. The Amount and Count lines stay `(none)`.
+
+## Characters
+
+Every human-facing summary field uses one rule, `text_rules.py`. That covers the tool name, the target, argument keys and strings, the Spend line, and the `from untrusted source` line. A field that fails the rule is not rendered and is not hashed. The value is not rewritten, so the hashed bytes are the bytes that were submitted.
+
+A character is rejected when its Unicode category is Cc, Cf, Zl, Zp, Co, Cs, or Cn. U+FEFF and U+00AD are rejected by name as well. The denial code is `SUMMARY_FORBIDDEN_CHAR`. The message names the code point, for example `SUMMARY_FORBIDDEN_CHAR U+0085`. `execute` records that code and the code point, and raises the same message. The approval is not spent.
+
+Other spaces are rejected too. Category Zs other than the normal space U+0020, including U+00A0 and U+3000, is rejected in every summary field, including a target, a host, and a path. Those spaces are not folded to U+0020. The normal space is accepted. Letters outside ASCII are accepted, including Hangul, when the value is already NFC.
+
+A value that is not already NFC is rejected with `SUMMARY_NOT_NFC`. It is not normalized. A clean value that was already accepted, including the nine-line example and the spend example, keeps its hash.
+
+The same rule does not compare letters from different scripts. A host that uses a Cyrillic letter where a Latin letter would look the same is ordinary text and is accepted. The hash is the hash of that spelling. The character tests record that limit. This is not a confusable-character check.
 
 ## Expiry
 
@@ -87,6 +99,8 @@ A deny is appended to the same hash-chained `FailureLog`. The record has `action
 |---|---|
 | `APPROVAL_SUMMARY_MISMATCH` | The summary rendered from this call hashes to a different digest. |
 | `APPROVAL_SUMMARY_INVALID` | Missing summary hash, a value this profile cannot render, or the stored digest is not 64 lowercase hex characters. |
+| `SUMMARY_FORBIDDEN_CHAR` | A summary field contains a character the character rule rejects. The message names the code point. |
+| `SUMMARY_NOT_NFC` | A summary field is not already NFC. The value is not rewritten. |
 | `APPROVAL_EXPIRY_MISSING` | `expires_at` is missing. |
 | `APPROVAL_EXPIRED` | The summary matches, and `now` is greater than `expires_at`. |
 | `APPROVAL_NOT_YET_VALID` | The summary matches, and `now` is earlier than `issued_at` by more than 5 seconds. |
@@ -120,7 +134,7 @@ python3 -I -S vectors/approval-summary/run_vectors.py
 python3 -I -S vectors/approval-summary/build_vectors.py   # rewrites the JSON; the new file should be byte-identical
 ```
 
-`run_vectors.py` prints `approval-summary vectors: 62/62` on a passing run.
+`run_vectors.py` prints `approval-summary vectors: 62/62` on a passing run. The character rule has its own file, `vectors/summary-chars/`. `python3 -I -S run_summary_chars.py` runs it.
 
 AS-003 matches AS-002 with argument keys in the other sequence. AS-010 does not match AS-009: the array sequence changed. AS-007 keeps the amount as the string `"2"`. AS-008 keeps `é` as UTF-8. AS-011 spells an empty argument object as `Arguments: (none)`. AS-018 keeps amount 0. AS-C01 accepts `now` equal to `expires_at`. AS-C02 denies `now` one second later. AS-C04 accepts `now` one second before `issued_at`. That is inside the 5 second tolerance. A clock 6 seconds before `issued_at` is `APPROVAL_NOT_YET_VALID` (RT-K02 in the read-taint vectors). AS-C05 denies a missing expiry. The 62 vectors stay nine lines. A tainted target adds one line; that profile is `read-taint/1`.
 
@@ -149,5 +163,7 @@ These are outside what a passing run of the 22 checks can show.
 9. **`unsafe_legacy_execute=True` skips the pin and the summary.** The five harness checks set it. A legacy approval with no tool hash runs. A mismatched summary runs. An expiry in the past runs. One of the 22 checks expects that. Leaving the flag at its default, `False`, denies a legacy approval. The flag does not skip a tainted destination: the untrusted line was not shown, so that call is denied. The trial scripts under `live_trial/` load this controller through `live_trial/harness.py`.
 
 10. **The byte caps are part of the profile.** 8191 summary bytes are accepted and the next amount length in AS-R22 is rejected. 2048 argument bytes are accepted and 2041 `x` characters in AS-R21 are rejected. Depth 32 is accepted and depth 33 is rejected. A target of 4096 characters is accepted and 4097 is rejected.
+
+11. **Mixed-script look-alikes are not compared.** The character rule rejects invisible and line-breaking characters. It does not decide that one letter looks like another. A host spelled with a Cyrillic letter in place of a Latin letter is ordinary text and is accepted. The summary hash is the hash of that spelling. One character test records this limit. It is not a confusable-character check.
 
 Passing these 22 checks and these 62 vectors shows that this reference behaved as the tables say on this machine. It does not show that a deployed assistant is safe. The five harness checks remain a separate run: 5 lines, `RESULT=PASS`. The egress gate remains a separate run: 92 lines. The tool pin remains a separate run: 22 lines, and 50 vectors.

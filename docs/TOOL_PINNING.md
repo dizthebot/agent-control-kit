@@ -78,7 +78,7 @@ Any exception raised while hashing is `TOOL_PIN_INVALID`. The call is denied.
 | Approval rules already in the harness | 5 | Replay denied, hash stored beside `binding`, delegated issuer denied, out-of-scope action denied, a mismatch does not spend and the original definition still runs once |
 | No tool hash | 1 | No registry and no tool hash: `execute` denies with `TOOL_PIN_INVALID` |
 | Known limit | 1 | The same four fields, with another attribute and different arguments, is released |
-| Imports | 1 | `tool_pin.py` imports `hashlib`, `hmac`, `json`, and `taint` |
+| Imports | 1 | `tool_pin.py` imports `hashlib`, `hmac`, `json`, `taint`, and `text_rules` |
 
 1+4+2+7+5+1+1+1 = 22.
 

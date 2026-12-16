@@ -81,11 +81,14 @@ On a controller that does not set `unsafe_legacy_execute=True`, an approval with
 
 When an approval is requested, the harness renders a nine-line summary: the tool name, the tool hash, the target, the arguments, an amount line, a count line, and the expiry. The amount line reads only an argument named `amount`. The count line reads only an argument named `count`. The SHA-256 of that text is stored on the approval. At execution the summary is rendered again from the call. A different hash is blocked and logged, and that approval is not spent. Each approval expires at `issued_at` plus a TTL. The default TTL is 300 seconds. The maximum is 86400 seconds. A clock reading greater than the expiry is blocked. A missing expiry is blocked. The clock is injectable, so the checks do not depend on the wall clock.
 
+A summary field is rejected when it contains a character in Unicode category Cc, Cf, Zl, Zp, Co, Cs, or Cn, or U+FEFF, or U+00AD. The denial code is `SUMMARY_FORBIDDEN_CHAR` and the message names the code point. A value that is not already NFC is rejected with `SUMMARY_NOT_NFC` and is not rewritten. Spaces other than U+0020, including U+00A0 and U+3000, are rejected in every summary field, including a target, a host, and a path. They are not replaced with U+0020. A normal space and letters outside ASCII, including Hangul, are accepted when the text is already NFC. The check does not compare confusable letters across scripts. A host that uses a Cyrillic letter where a Latin letter would look the same is accepted. That limit is recorded in the character tests.
+
 A summary can be accurate and still mislead a person: a number under another argument name is only in the arguments line, and the target is the binding string as written. The check uses this process's clock. If that clock is behind a wall clock, the approval is still accepted after the wall clock passes the expiry. A clock more than 5 seconds earlier than `issued_at` is blocked. `now` equal to `issued_at` minus 5 seconds is still inside the window. When the target or a destination argument is tainted, the summary gains one line, `from untrusted source: <source>`, and that line is part of the hash.
 
 ```sh
 python3 -I -S run_approval_summary.py
 python3 -I -S vectors/approval-summary/run_vectors.py
+python3 -I -S run_summary_chars.py
 ```
 
 `run_approval_summary.py` runs 22 checks. The vector run recomputes 62 published results (25 accepted summaries, 24 rejects, 13 expiry and hash verdicts). See [docs/APPROVAL_SUMMARY.md](docs/APPROVAL_SUMMARY.md). These checks are not a measurement of a deployed assistant.

@@ -26,7 +26,7 @@ The tools named on the policy are the spending tools. A tool that is not named i
 Spend: 1500 CREDITS
 ```
 
-That line is part of the SHA-256. An approval that did not bind a spend does not have the line. The nine-line summary in [APPROVAL_SUMMARY.md](APPROVAL_SUMMARY.md) is unchanged. Its hash stays `ebfa4ce5beb6564a7ce50848550a351e5f1388bd39e5c9361ca846db07a72b81`.
+That line is part of the SHA-256. The currency and the line use the same character rule as the other summary fields. An approval that did not bind a spend does not have the line. The nine-line summary in [APPROVAL_SUMMARY.md](APPROVAL_SUMMARY.md) is unchanged. Its hash stays `ebfa4ce5beb6564a7ce50848550a351e5f1388bd39e5c9361ca846db07a72b81`.
 
 Profile id: `spend-cap/1`. One worked example, SC-S01. The tool hash is computed the same way as tool-pin/1.
 

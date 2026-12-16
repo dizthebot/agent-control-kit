@@ -343,7 +343,7 @@ class Controller:
                 extra["summary_hash"] = approved
             if isinstance(exc.actual, str):
                 extra["actual"] = exc.actual
-            self._block(action, exc.reason, extra or None)
+            self._block(action, exc.reason, extra or None, shown=str(exc))
 
     def _is_spending(self, action):
         policy = self.spend_policy
@@ -490,9 +490,9 @@ class Controller:
         if deny:
             self._block(action, "TAINTED_DESTINATION")
 
-    def _block(self, action, reason, extra=None):
+    def _block(self, action, reason, extra=None, shown=None):
         detail = {"action": action, "reason": reason}
         if extra:
             detail.update(extra)
         self.log.append("blocked", detail)
-        raise Blocked(reason)
+        raise Blocked(reason if shown is None else shown)

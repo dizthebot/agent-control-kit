@@ -6,7 +6,8 @@ with no currency, is denied.
 
 The amount is stored on the same approval the human granted, and one
 summary line, `Spend: <amount> <currency>`, is part of that approval's
-hash. A call whose amount differs from the approved amount is denied with
+hash. That line uses the same character rule as the other summary fields.
+A call whose amount differs from the approved amount is denied with
 SPEND_AMOUNT_MISMATCH. A call that would pass a cap is denied with
 SPEND_CAP_EXCEEDED. Neither denial spends the approval, and neither appends
 to the ledger.
