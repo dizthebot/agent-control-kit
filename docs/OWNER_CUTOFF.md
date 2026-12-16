@@ -11,9 +11,9 @@ Two operations:
 | Operation | What it covers |
 |---|---|
 | `revoke` | One approval id |
-| `revoke_before` | Every approval whose `issued_at` is missing or is less than the timestamp |
+| `revoke_before` | Every approval whose `issued_at` is missing or is at or before the timestamp |
 
-An approval issued at that timestamp is not covered by that `revoke_before` entry. A later entry with a smaller timestamp does not move the cut earlier. The effective cut is the greatest `before` in the file.
+An approval issued at that timestamp is covered. An approval issued one second later is not. A later entry with a smaller timestamp does not move the cut earlier. The effective cut is the greatest `before` in the file.
 
 Writing either line uses `require_human_grant`, the same grant a spend-policy raise and a taint-policy change use. The scope is `owner_cutoff`. The binding is the canonical JSON of that one operation. A miss does not spend the grant and does not append. Tainted content is `TAINT_NOT_AUTHORITY` and writes nothing.
 
@@ -37,7 +37,7 @@ The summary text is unchanged. The nine-line hash stays `ebfa4ce5beb6564a7ce5084
 
 ## Egress expiry and tighten
 
-An egress approval carries `issued_at` and `expires_at`. `bind_egress_expiry` sets the window. The default is 900 seconds. The maximum is 86400 seconds. `now` greater than `expires_at` is `APPROVAL_EXPIRED`. `now` equal to `expires_at` is still inside the window. `now` earlier than `issued_at` by more than 5 seconds is `APPROVAL_NOT_YET_VALID`. `now` equal to `issued_at` minus 5 seconds is still inside the window. A missing timestamp is `APPROVAL_EXPIRY_MISSING`. A denial does not spend the approval, so a call that was not yet valid can still run once the clock is inside the window.
+An egress approval carries `issued_at` and `expires_at`. `bind_egress_expiry` sets the window once. A second call, when either field is already set, is `APPROVAL_EXPIRY_ALREADY_SET` and leaves the stored window as it is. The default is 900 seconds. The maximum is 86400 seconds. `now` greater than `expires_at` is `APPROVAL_EXPIRED`. `now` equal to `expires_at` is still inside the window. `now` earlier than `issued_at` by more than 5 seconds is `APPROVAL_NOT_YET_VALID`. `now` equal to `issued_at` minus 5 seconds is still inside the window. A missing timestamp is `APPROVAL_EXPIRY_MISSING`. A denial does not spend the approval, so a call that was not yet valid can still run once the clock is inside the window.
 
 `tighten()` appends an `egress_host_cutoff` line for each host it removes, with that clock reading. An approval for that host whose `issued_at` is at or before the reading is `HOST_NO_LONGER_ALLOWED`. An approval issued later is a new grant. `add_hosts` does not delete the line. Putting the host back does not revive the old approval.
 
@@ -50,7 +50,7 @@ python3 -I -S run_revocation.py
 python3 -I -S vectors/revocation/run_vectors.py
 ```
 
-`run_revocation.py` prints one line per check. The vector run recomputes 21 published decisions. See [vectors/revocation/README.md](../vectors/revocation/README.md). These checks are not a measurement of a deployed assistant.
+`run_revocation.py` prints one line per check. The vector run recomputes 23 published decisions. See [vectors/revocation/README.md](../vectors/revocation/README.md). These checks are not a measurement of a deployed assistant.
 
 ## Limits
 
@@ -60,7 +60,7 @@ These are outside what a passing run can show.
 
 2. **The memory of the chain head is this object.** After this process has read the chain, a file whose hashes were rebuilt is `REVOCATION_RECORD_INVALID`. A new process that opens a fully rebuilt file does not have that memory of the head. That is the same limit as the spend ledger.
 
-3. **The owner grant is a field, not a signature.** A process that can construct `Approval("human", ...)` can write a cut-off. That is the same in-process boundary as the other owner actions. The 41 human-approval vectors are the signed model. This record does not call them.
+3. **The owner grant is a field, not a signature.** A process that can construct `Approval("human", ...)` can write a cut-off. That is the same in-process boundary as the other owner actions. The 41 human-approval vectors are the signed model. This record does not call them. Setting `expires_at` or `issued_at` directly on the approval object in this process is not defended.
 
 4. **The clock is this process's clock.** Egress expiry uses the same 5 second skew as the approval summary. A clock behind a wall clock still accepts an approval the wall clock would call expired.
 

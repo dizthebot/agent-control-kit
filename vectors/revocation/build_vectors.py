@@ -24,7 +24,7 @@ CASES = [
     ("OC-02", "Revoking that approval id denies the call and does not spend it.", "revoke_id"),
     ("OC-03", "A different approval id is not revoked.", "sibling"),
     ("OC-04", "revoke-all-before denies an approval issued one second earlier.", "before_earlier"),
-    ("OC-05", "An approval issued at the cut-off timestamp is not covered.", "before_equal"),
+    ("OC-05", "An approval issued at the cut-off timestamp is covered.", "before_equal"),
     ("OC-06", "An approval with no issued_at is denied once a revoke-all-before exists.", "before_missing"),
     ("OC-07", "A later revoke-all-before with a smaller timestamp does not revive.", "before_does_not_shrink"),
     ("OC-08", "A flipped byte in the record fails closed.", "tamper"),
@@ -41,6 +41,8 @@ CASES = [
     ("OC-19", "The tool-pin check denies a revoked approval.", "pin_revoked"),
     ("OC-20", "The approval-summary check denies a revoked approval.", "summary_revoked"),
     ("OC-21", "The nine-line summary and the spend example keep their hashes.", "anchors"),
+    ("OC-22", "Re-binding an egress window after tighten is refused and the fetch stays denied.", "rebind_tighten"),
+    ("OC-23", "Re-binding an egress window after revoke-all-before is refused and the fetch stays denied.", "rebind_before"),
 ]
 
 
@@ -56,7 +58,7 @@ def main():
             "spent": got["spent"],
             "verdict": got["verdict"],
         })
-    anchors = cases[-1]
+    anchors = [item for item in cases if item["op"] == "anchors"][0]
     if anchors["verdict"] != "allow" or anchors["reason"] is not None:
         raise SystemExit("hash anchor drifted")
     doc = {

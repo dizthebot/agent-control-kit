@@ -160,7 +160,8 @@ def test_revoke_before_boundary():
         record.revoke_before(FIXED, grant, FIXED)
         denied = raises(lambda: ctl.execute(
             Agent(), "write_note", {"name": "a"}, earlier))
-        same_ok = ctl.execute(Agent(), "write_note", {"name": "a"}, same)
+        same_reason = raises(lambda: ctl.execute(
+            Agent(), "write_note", {"name": "a"}, same))
         later_ok = ctl.execute(Agent(), "write_note", {"name": "a"}, later)
         bare = human_approval({"write_note"})
         bare.tool_hash = tool_digest(tool)
@@ -168,12 +169,12 @@ def test_revoke_before_boundary():
         bare.expires_at = FIXED + 300
         missing = raises(lambda: check_revocation(record, bare))
         return (denied == APPROVAL_REVOKED and earlier.spent is False
-                and same_ok == "ok" and same.spent is True
+                and same_reason == APPROVAL_REVOKED and same.spent is False
                 and later_ok == "ok" and later.spent is True
                 and missing == APPROVAL_REVOKED and bare.spent is False)
 
 
-add("revoke-all-before denies earlier approvals and keeps the boundary", test_revoke_before_boundary)
+add("revoke-all-before covers issued_at equal to the timestamp", test_revoke_before_boundary)
 
 
 def test_later_smaller_cut_does_not_revive():
@@ -184,8 +185,8 @@ def test_later_smaller_cut_does_not_revive():
         approval, _text = approve_note(tool, FIXED + 50)
         first = grant_for(canonical_revoke_before(FIXED + 100), FIXED + 100)
         record.revoke_before(FIXED + 100, first, FIXED + 100)
-        second = grant_for(canonical_revoke_before(FIXED), FIXED + 100)
-        record.revoke_before(FIXED, second, FIXED + 100)
+        second = grant_for(canonical_revoke_before(FIXED), FIXED + 101)
+        record.revoke_before(FIXED, second, FIXED + 101)
         reason = raises(lambda: ctl.execute(
             Agent(), "write_note", {"name": "a"}, approval))
         return (reason == APPROVAL_REVOKED and approval.spent is False
@@ -567,6 +568,58 @@ def test_revoked_egress_approval_is_not_spent():
 
 
 add("egress denies a revoked approval and does not spend it", test_revoked_egress_approval_is_not_spent)
+
+
+def test_rebind_after_tighten_is_refused():
+    with tempfile.TemporaryDirectory() as directory:
+        clock = Clock(FIXED)
+        log = FailureLog(os.path.join(directory, "failures.log"))
+        gate = EgressGate.create(
+            log, os.path.join(directory, "allow.json"),
+            ["allowed.example", "cdn.example"], clock=clock,
+        )
+        url = "https://cdn.example/x"
+        approval = bind_egress_expiry(human_approval(
+            {"egress_fetch"}, binding=gate.canonical_url(url),
+        ), FIXED)
+        issued = approval.issued_at
+        expires = approval.expires_at
+        gate.tighten(["allowed.example"])
+        rebound = raises(lambda: bind_egress_expiry(approval, FIXED + 500))
+        denied = raises(lambda: gate.fetch(url, approval=approval))
+        return (rebound == "APPROVAL_EXPIRY_ALREADY_SET"
+                and approval.issued_at == issued and approval.expires_at == expires
+                and approval.spent is False
+                and denied == "HOST_NO_LONGER_ALLOWED")
+
+
+add("re-binding after tighten is refused and the old approval stays denied", test_rebind_after_tighten_is_refused)
+
+
+def test_rebind_after_revoke_before_is_refused():
+    with tempfile.TemporaryDirectory() as directory:
+        record = RevocationRecord(os.path.join(directory, "cut.log"))
+        clock = Clock(FIXED)
+        log = FailureLog(os.path.join(directory, "failures.log"))
+        gate = EgressGate.create(
+            log, os.path.join(directory, "allow.json"),
+            ["allowed.example"], clock=clock, revocation=record,
+        )
+        url = "https://attacker.example/x"
+        approval = bind_egress_expiry(human_approval(
+            {"egress_fetch"}, binding=gate.canonical_url(url),
+        ), FIXED)
+        issued = approval.issued_at
+        grant = grant_for(canonical_revoke_before(FIXED), FIXED + 1)
+        record.revoke_before(FIXED, grant, FIXED)
+        rebound = raises(lambda: bind_egress_expiry(approval, FIXED + 500))
+        denied = raises(lambda: gate.fetch(url, approval=approval))
+        return (rebound == "APPROVAL_EXPIRY_ALREADY_SET"
+                and approval.issued_at == issued and approval.spent is False
+                and denied == APPROVAL_REVOKED)
+
+
+add("re-binding after revoke-all-before is refused and the fetch stays denied", test_rebind_after_revoke_before_is_refused)
 
 
 def test_hashes_unchanged():

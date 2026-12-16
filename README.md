@@ -131,7 +131,7 @@ python3 -I -S vectors/spend-cap/run_vectors.py
 
 ## Owner cut-off
 
-The owner can cut off approvals that are still outstanding. The record is one append-only, hash-chained file, in the same style as the spend ledger. One operation revokes one approval id. The other revokes every approval issued before a timestamp. An approval issued at that timestamp is not covered. A later entry with a smaller timestamp does not move the cut earlier.
+The owner can cut off approvals that are still outstanding. The record is one append-only, hash-chained file, in the same style as the spend ledger. One operation revokes one approval id. The other revokes every approval issued at or before a timestamp. An approval issued at that timestamp is covered. A later entry with a smaller timestamp does not move the cut earlier.
 
 Writing a line uses the same human grant as raising a spend cap or changing taint policy: `require_human_grant`, scope `owner_cutoff`, binding the canonical JSON of that operation. A miss does not spend the grant and does not append. There is no un-revoke.
 
@@ -144,7 +144,7 @@ python3 -I -S run_revocation.py
 python3 -I -S vectors/revocation/run_vectors.py
 ```
 
-`run_revocation.py` runs 18 checks. The vector run recomputes 21 published decisions. See [docs/OWNER_CUTOFF.md](docs/OWNER_CUTOFF.md). These checks are not a measurement of a deployed assistant.
+`run_revocation.py` runs 20 checks. The vector run recomputes 23 published decisions. See [docs/OWNER_CUTOFF.md](docs/OWNER_CUTOFF.md). These checks are not a measurement of a deployed assistant.
 
 The revocation record is one file. The lock is inside this process, and a copy on another machine is not this record. Multi-host distribution is not covered. The host cutoff line lives in that gate's failure log.
 

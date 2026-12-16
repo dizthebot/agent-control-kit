@@ -733,8 +733,13 @@ def bind_egress_expiry(approval, issued_at, ttl=None):
 
     The default ttl is 900 seconds. The maximum is 86400 seconds, the same
     maximum as an approval summary. A tainted clock value is refused and
-    does not choose the window.
+    does not choose the window. A second call, when issued_at or expires_at
+    is already set, is APPROVAL_EXPIRY_ALREADY_SET and leaves that window.
     """
+    if approval is not None and (
+            getattr(approval, "issued_at", None) is not None
+            or getattr(approval, "expires_at", None) is not None):
+        raise EgressBlocked("APPROVAL_EXPIRY_ALREADY_SET")
     from taint import TAINT_NOT_AUTHORITY, TaintError, contains_taint, is_tainted
     from tool_pin import MAX_TTL_SECONDS, MAX_UNIX, MIN_UNIX
     if (is_tainted(approval) or contains_taint(approval)

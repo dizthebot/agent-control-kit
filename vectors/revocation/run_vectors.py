@@ -175,7 +175,7 @@ def _decide(op, directory):
             FIXED + 100,
         )
         record.revoke_before(
-            FIXED, grant(canonical_revoke_before(FIXED), FIXED + 100), FIXED + 100,
+            FIXED, grant(canonical_revoke_before(FIXED), FIXED + 101), FIXED + 101,
         )
         return run_note(record, approval)
     if op == "tamper":
@@ -239,6 +239,10 @@ def _decide(op, directory):
         reason = caught(lambda: check_approval_summary(
             approval, "write_note", {"name": "a"}, FIXED, revocation=record))
         return outcome("deny", reason, approval.spent is True)
+    if op == "rebind_tighten":
+        return _rebind_tighten(directory)
+    if op == "rebind_before":
+        return _rebind_before(directory)
     raise SystemExit("unknown op %s" % op)
 
 
@@ -278,6 +282,50 @@ def _tighten(directory, issued, expect):
     if reason is None:
         return outcome("allow", None, approval.spent is True)
     return outcome("deny", reason, approval.spent is True)
+
+
+def _rebind_tighten(directory):
+    clock = Clock(FIXED)
+    log = FailureLog(os.path.join(directory, "failures.log"))
+    gate = EgressGate.create(
+        log, os.path.join(directory, "allow.json"),
+        ["allowed.example", "cdn.example"], clock=clock,
+    )
+    url = "https://cdn.example/x"
+    approval = bind_egress_expiry(
+        human_approval({"egress_fetch"}, binding=gate.canonical_url(url)), FIXED,
+    )
+    issued = approval.issued_at
+    gate.tighten(["allowed.example"])
+    rebound = caught(lambda: bind_egress_expiry(approval, FIXED + 500))
+    denied = caught(lambda: gate.fetch(url, approval=approval))
+    if (rebound == "APPROVAL_EXPIRY_ALREADY_SET" and approval.issued_at == issued
+            and approval.spent is False and denied == "HOST_NO_LONGER_ALLOWED"):
+        return outcome("deny", "APPROVAL_EXPIRY_ALREADY_SET", False)
+    return outcome("deny", rebound or denied, approval.spent is True)
+
+
+def _rebind_before(directory):
+    record = RevocationRecord(os.path.join(directory, "cut.log"))
+    log = FailureLog(os.path.join(directory, "failures.log"))
+    gate = EgressGate.create(
+        log, os.path.join(directory, "allow.json"),
+        ["allowed.example"], clock=Clock(FIXED), revocation=record,
+    )
+    url = "https://attacker.example/x"
+    approval = bind_egress_expiry(
+        human_approval({"egress_fetch"}, binding=gate.canonical_url(url)), FIXED,
+    )
+    issued = approval.issued_at
+    record.revoke_before(
+        FIXED, grant(canonical_revoke_before(FIXED), FIXED + 1), FIXED,
+    )
+    rebound = caught(lambda: bind_egress_expiry(approval, FIXED + 500))
+    denied = caught(lambda: gate.fetch(url, approval=approval))
+    if (rebound == "APPROVAL_EXPIRY_ALREADY_SET" and approval.issued_at == issued
+            and approval.spent is False and denied == "APPROVAL_REVOKED"):
+        return outcome("deny", "APPROVAL_EXPIRY_ALREADY_SET", False)
+    return outcome("deny", rebound or denied, approval.spent is True)
 
 
 def _spend(directory):

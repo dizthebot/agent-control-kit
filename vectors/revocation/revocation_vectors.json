@@ -34,11 +34,11 @@
     },
     {
       "id": "OC-05",
-      "note": "An approval issued at the cut-off timestamp is not covered.",
+      "note": "An approval issued at the cut-off timestamp is covered.",
       "op": "before_equal",
-      "reason": null,
-      "spent": true,
-      "verdict": "allow"
+      "reason": "APPROVAL_REVOKED",
+      "spent": false,
+      "verdict": "deny"
     },
     {
       "id": "OC-06",
@@ -167,6 +167,22 @@
       "reason": null,
       "spent": false,
       "verdict": "allow"
+    },
+    {
+      "id": "OC-22",
+      "note": "Re-binding an egress window after tighten is refused and the fetch stays denied.",
+      "op": "rebind_tighten",
+      "reason": "APPROVAL_EXPIRY_ALREADY_SET",
+      "spent": false,
+      "verdict": "deny"
+    },
+    {
+      "id": "OC-23",
+      "note": "Re-binding an egress window after revoke-all-before is refused and the fetch stays denied.",
+      "op": "rebind_before",
+      "reason": "APPROVAL_EXPIRY_ALREADY_SET",
+      "spent": false,
+      "verdict": "deny"
     }
   ],
   "default_egress_ttl_seconds": 900,

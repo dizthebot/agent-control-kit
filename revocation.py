@@ -1,7 +1,7 @@
 """Owner cut-off. Append-only, hash-chained revocation record.
 
 Two operations: revoke one approval id, and revoke every approval issued
-before a timestamp. Writing either one spends a human approval through
+at or before a timestamp. Writing either one spends a human approval through
 require_human_grant, the same grant a spend-policy raise and a taint-policy
 change use. The scope is owner_cutoff. The binding is the canonical JSON of
 that one operation. A miss does not spend the grant and does not append.
@@ -191,7 +191,7 @@ class RevocationRecord:
         """None, APPROVAL_REVOKED, or REVOCATION_RECORD_INVALID.
 
         Does not spend the approval. A revoke_before entry covers an
-        approval when issued_at is missing or issued_at < before. The
+        approval when issued_at is missing or issued_at <= before. The
         effective cut is the greatest such before. A later entry with a
         smaller before does not move the cut earlier.
         """
@@ -213,7 +213,7 @@ class RevocationRecord:
             if entry["kind"] == "revoke_before":
                 if cut is None or entry["before"] > cut:
                     cut = entry["before"]
-        if cut is not None and (type(issued) is not int or issued < cut):
+        if cut is not None and (type(issued) is not int or issued <= cut):
             return APPROVAL_REVOKED
         return None
 
@@ -243,10 +243,10 @@ class RevocationRecord:
         })
 
     def revoke_before(self, before, grant, now):
-        """Append a cut-off. Approvals issued before `before` are revoked.
+        """Append a cut-off. Approvals issued at or before `before` are revoked.
 
-        An approval whose issued_at equals `before` is not covered by this
-        entry. Spends grant on success only.
+        An approval whose issued_at equals `before` is covered. Spends grant
+        on success only.
         """
         if self._tainted(before, grant, now):
             from taint import TAINT_NOT_AUTHORITY, TaintError
