@@ -42,7 +42,7 @@ def live(scope, binding):
 def make(directory, hosts):
     log = FailureLog(os.path.join(directory, "failures.log"))
     path = os.path.join(directory, "egress-allowlist.json")
-    gate = EgressGate.create(log, path, list(hosts))
+    gate = EgressGate.create(log, path, list(hosts), data="legacy")
     return gate
 
 

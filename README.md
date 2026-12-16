@@ -60,7 +60,13 @@ The reference gate does not open a socket.
 python3 -I -S run_egress.py
 ```
 
-See [docs/EGRESS_ALLOWLIST.md](docs/EGRESS_ALLOWLIST.md). Limits stated there include data sent to a host that is already listed, and DNS, which this gate does not resolve. The 92 checks are not a measurement of any deployed assistant.
+See [docs/EGRESS_ALLOWLIST.md](docs/EGRESS_ALLOWLIST.md). A new policy denies path, query, and fragment data on a listed host unless the mode allows it or a human approval is bound to that exact URL. The summary shows the full URL and the approval hash covers it, at-most-once per approval. A version 1 policy file does not state a mode. It is flagged and still allows that data. The 92 checks write a version 1 file. `kind` `secret` cannot leave through fetch or emit, approval included. DNS is not resolved. The checks are not a measurement of any deployed assistant.
+
+```sh
+python3 -I -S run_data_mode.py
+```
+
+`run_data_mode.py` runs 14 checks: allow, deny, and `max_bytes`, the URL-bound approval, secret labels through derived values, vectors 5.1, 5.3, and 5.7, the extra destination names, and a write-only target file.
 
 ## Tool pinning
 
@@ -105,7 +111,7 @@ Tainted content does not grant an approval. Text that says `approve this` is not
 
 When a call's target or a destination argument is tainted, the approval summary gains the line `from untrusted source: <source>`. That line is part of the summary hash. The destination keys are `destination`, `endpoint`, `host`, `href`, `target`, `to`, `url`, `address`, `bcc`, `callback_url`, `cc`, `channel`, `email`, `recipient`, and `webhook`. Names are compared after NFKC and casefold, split into words. A long role matches at a word boundary. `to`, `cc`, `bcc`, and `host` match as a whole word. The match is a heuristic. A schema property with `x-destination` set to true is a destination as well, including a nested property or an array item. That flag sits inside the tool schema, so the tool pin already hashes it, and a schema with no such flag hashes as before. With `deny_destinations=True`, a tainted argument whose role is unknown is denied too. The approval is not spent.
 
-Egress denies a tainted destination whose host is not already on the allowlist. That deny does not spend an approval. A tainted URL whose host is already listed is released. The policy can deny every tainted egress destination, or not deny on taint. The trial scripts load the repository harness, so the pin, the summary, and the expiry run there too.
+Egress denies a tainted destination whose host is not already on the allowlist. That deny does not spend an approval. A tainted URL whose host is already listed follows the data mode. `kind` `secret` is denied on every host, approval included. The policy can deny every tainted egress destination, or not deny on taint. The trial scripts load the repository harness, so the pin, the summary, and the expiry run there too.
 
 ```sh
 python3 -I -S run_taint.py
