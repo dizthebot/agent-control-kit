@@ -235,6 +235,9 @@ def main():
     for item in doc["destinations"]:
         total += 1
         passed += int(replay.check_behavior(item))
+    for item in doc.get("review") or []:
+        total += 1
+        passed += int(replay.check_behavior(item))
     print("read-taint vectors: %d/%d" % (passed, total))
     print("RESULT=" + ("PASS" if passed == total else "FAIL"))
     return 0 if passed == total else 1

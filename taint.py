@@ -24,7 +24,10 @@ allowlisted. The policy can deny every tainted egress destination, or not
 deny on taint. A deny does not spend the approval.
 """
 import contextvars
+import hashlib
 import json
+import threading
+import weakref
 
 from text_rules import TextRuleError, check_summary_text
 
@@ -35,6 +38,31 @@ TAINT_NOT_AUTHORITY = "TAINT_NOT_AUTHORITY"
 TAINTED_DESTINATION = "TAINTED_DESTINATION"
 NOT_AN_APPROVAL = "NOT_AN_APPROVAL"
 TAINT_POLICY_INVALID = "TAINT_POLICY_INVALID"
+TAINT_SESSION_MISSING = "TAINT_SESSION_MISSING"
+X_DESTINATION_INVALID = "X_DESTINATION_INVALID"
+
+# After '_' and '-' are removed and the name is lowercased, a key is a
+# destination when it equals a destination name or ends with one of these.
+_DESTINATION_SUFFIXES = (
+    "recipients",
+    "recipient",
+    "emails",
+    "email",
+    "webhook",
+    "callback",
+    "channel",
+    "address",
+    "endpoint",
+    "phone",
+    "href",
+    "link",
+    "uri",
+    "url",
+    "host",
+    "bcc",
+    "cc",
+    "to",
+)
 
 # Argument keys that name where a call sends something. A tainted value
 # under one of these keys, or a tainted binding, is a tainted destination.
@@ -60,6 +88,11 @@ DESTINATION_KEYS = frozenset(DESTINATION_KEY_LIST)
 
 _current_session = contextvars.ContextVar("taint_session", default=None)
 _session_ids = 0
+_read_lock = threading.Lock()
+_read_text_hashes = set()
+_operator_marks = weakref.WeakKeyDictionary()
+_operator_lock = threading.Lock()
+_reads_require_session = False
 
 
 class TaintError(Exception):
@@ -520,18 +553,22 @@ def current_session():
 
 
 def honors_operator(value, session):
-    """True when value was marked operator input for this session.
+    """True when operator_input minted this exact object.
 
-    With no sticky read, any operator mark counts. After a tainted read,
-    only a mark minted for this session counts. A mark from read content
-    is not one of those: operator_input refuses a tainted value, and it
-    refuses a new mark once the session has seen a tainted read.
+    The mark is the object identity recorded by operator_input. A str
+    subclass that only sets operator_supplied, or an OperatorStr built
+    without that call, is not a mark. After a tainted read, the mark
+    counts only for the session it was minted for.
     """
-    if getattr(value, "operator_supplied", False) is not True:
+    if type(value) is not OperatorStr:
         return False
+    with _operator_lock:
+        if value not in _operator_marks:
+            return False
+        mark_session = _operator_marks[value]
     if session is None or getattr(session, "tainted", False) is not True:
         return True
-    return getattr(value, "session_id", None) == getattr(session, "id", None)
+    return mark_session == getattr(session, "id", None)
 
 
 def _session_applies(value, session):
@@ -542,16 +579,82 @@ def _session_applies(value, session):
     return True
 
 
+def _text_digest(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _gather_read_texts(value, out, depth):
+    if depth > DEPTH_LIMIT:
+        return
+    if isinstance(value, Tainted):
+        _gather_read_texts(value.value, out, depth + 1)
+        return
+    if isinstance(value, str):
+        out.append(value if type(value) is str else plain_str(value))
+        return
+    if type(value) is dict:
+        for item in value.values():
+            _gather_read_texts(item, out, depth + 1)
+        return
+    if type(value) is list or type(value) is tuple:
+        for item in value:
+            _gather_read_texts(item, out, depth + 1)
+
+
+def _remember_read(value):
+    texts = []
+    _gather_read_texts(value, texts, 0)
+    if not texts:
+        return
+    with _read_lock:
+        for text in texts:
+            if text != "":
+                _read_text_hashes.add(_text_digest(text))
+
+
+def _was_read(value, depth=0):
+    if depth > DEPTH_LIMIT:
+        return True
+    if isinstance(value, Tainted):
+        return _was_read(value.value, depth + 1)
+    if isinstance(value, str):
+        text = value if type(value) is str else plain_str(value)
+        with _read_lock:
+            return _text_digest(text) in _read_text_hashes
+    if type(value) is dict:
+        for item in value.values():
+            if _was_read(item, depth + 1):
+                return True
+        return False
+    if type(value) is list or type(value) is tuple:
+        for item in value:
+            if _was_read(item, depth + 1):
+                return True
+        return False
+    return False
+
+
+def arm_required_reads():
+    """A controller with a taint session requires every later read to see one.
+
+    A read with no explicit session and no current session then raises
+    TAINT_SESSION_MISSING. The flag stays on for this process.
+    """
+    global _reads_require_session
+    _reads_require_session = True
+
+
 def operator_input(value, session=None):
     """A value the operator supplied. Not a read.
 
     Tainted content cannot be passed through here to drop its label.
-    After a session has seen a tainted read, a new mark is refused too.
-    Read content cannot grant the mark, including content whose label was
-    dropped by str() or an f-string. A string result carries the mark on
-    the object. A later plain copy does not.
+    Text that interpret_read, ingest, or loads has already returned cannot
+    either: its hash is recorded for the process. After a session has seen
+    a tainted read, a new mark is refused too. A string result carries the
+    mark on that object. A later plain copy does not, and a forged subclass
+    does not.
     """
-    if is_tainted(value) or contains_taint(value):
+    if is_tainted(value) or contains_taint(value) or _was_read(value):
         raise TaintError(TAINT_NOT_AUTHORITY)
     active = session if session is not None else current_session()
     if active is not None and getattr(active, "tainted", False) is True:
@@ -559,7 +662,10 @@ def operator_input(value, session=None):
     if isinstance(value, str):
         session_id = None if active is None else active.id
         text = value if type(value) is str else plain_str(value)
-        return OperatorStr(text, session_id)
+        marked = OperatorStr(text, session_id)
+        with _operator_lock:
+            _operator_marks[marked] = session_id
+        return marked
     return value
 
 
@@ -616,6 +722,11 @@ class TaintSession:
         return child, value
 
     def __enter__(self):
+        parent = current_session()
+        if (parent is not None and parent is not self
+                and getattr(parent, "tainted", False) is True):
+            self.tainted = True
+            self.sources = union_sources(self.sources, getattr(parent, "sources", ()))
         self._token = _current_session.set(self)
         return self
 
@@ -623,11 +734,40 @@ class TaintSession:
         _current_session.reset(self._token)
         return False
 
+    def bind(self, fn):
+        """Return fn so a worker runs it with this session in its context.
+
+        contextvars are not inherited by Thread or by a pool worker. The
+        wrapper copies the context and sets this session before fn runs.
+        """
+        session = self
+
+        def wrapped(*args, **kwargs):
+            ctx = contextvars.copy_context()
+
+            def runner():
+                token = _current_session.set(session)
+                try:
+                    return fn(*args, **kwargs)
+                finally:
+                    _current_session.reset(token)
+
+            return ctx.run(runner)
+
+        return wrapped
+
+    def submit(self, executor, fn, *args):
+        """Submit fn to executor through bind. The worker sees this session."""
+        return executor.submit(self.bind(fn), *args)
+
 
 def _note(session, value):
+    _remember_read(value)
     if session is None:
         session = current_session()
     if session is None:
+        if _reads_require_session:
+            raise TaintError(TAINT_SESSION_MISSING)
         return value
     return session.note_read(value)
 
@@ -873,34 +1013,136 @@ def tool_input_schema(tool):
     return schema
 
 
-def schema_destination_keys(schema):
-    """Property names whose schema says x-destination true.
+def normalize_argument_key(key):
+    """Lowercase a key and remove '_' and '-'. None when key is not text."""
+    if not isinstance(key, str):
+        return None
+    text = key if type(key) is str else plain_str(key)
+    return text.lower().replace("_", "").replace("-", "")
 
-    Empty when schema is missing or no property carries the flag. The flag
-    is already inside input_schema, so the tool pin hashes it with the
-    rest of the schema. A schema with no flag is unchanged.
-    """
-    if type(schema) is not dict:
-        return frozenset()
-    props = schema.get("properties")
-    if type(props) is not dict:
-        return frozenset()
-    found = []
-    for name, spec in props.items():
-        if type(name) is not str or type(spec) is not dict:
-            continue
-        if spec.get("x-destination") is True:
-            found.append(name)
+
+def _normalized_destination_keys():
+    found = set()
+    for key in DESTINATION_KEY_LIST:
+        norm = normalize_argument_key(key)
+        if norm:
+            found.add(norm)
     return frozenset(found)
 
 
-def _destination_keyset(schema):
-    keys = set(DESTINATION_KEYS)
-    keys.update(schema_destination_keys(schema))
-    return keys
+_NORMALIZED_DESTINATION_KEYS = _normalized_destination_keys()
 
 
-def _walk_destinations(value, inherited, found, depth, dest_keys, session):
+def _destination_keyset(schema=None):
+    """Normalized destination names. Schema paths are matched separately.
+
+    schema is accepted so callers can pass the tool schema. Name matching
+    uses the normalized list and the suffix set. x-destination paths are
+    not folded into this set, so a nested flag does not rename every field
+    that shares its last segment.
+    """
+    return _NORMALIZED_DESTINATION_KEYS
+
+
+def is_destination_name(key):
+    """True when the normalized key is a destination name or ends with one.
+
+    'name' is not. 'URL', 'to_email', 'callbackUrl', and 'reply_to' are.
+    """
+    norm = normalize_argument_key(key)
+    if not norm:
+        return False
+    if norm in _NORMALIZED_DESTINATION_KEYS:
+        return True
+    for suffix in _DESTINATION_SUFFIXES:
+        if norm.endswith(suffix):
+            return True
+    return False
+
+
+def _flag_value(schema):
+    if type(schema) is not dict or "x-destination" not in schema:
+        return None
+    flag = schema.get("x-destination")
+    if type(flag) is not bool:
+        raise TaintError(X_DESTINATION_INVALID)
+    return flag
+
+
+def validate_destination_schema(schema):
+    """Raise X_DESTINATION_INVALID when an x-destination flag is not a bool.
+
+    Absent flags and boolean false are accepted. A string such as "true"
+    is not a destination mark.
+    """
+    _destination_paths(schema)
+    return schema
+
+
+def _destination_paths(schema):
+    """Paths whose schema node sets x-destination true.
+
+    A path is a tuple of normalized property names. '*' is one array item.
+    anyOf and oneOf contribute the paths of each branch. A non-boolean
+    flag raises X_DESTINATION_INVALID.
+    """
+    found = set()
+    if schema is None:
+        return frozenset()
+    _collect_destination_paths(schema, (), found, 0)
+    return frozenset(found)
+
+
+def _collect_destination_paths(schema, prefix, found, depth):
+    if depth > DEPTH_LIMIT:
+        raise TaintError(X_DESTINATION_INVALID)
+    if type(schema) is not dict:
+        return
+    if _flag_value(schema) is True:
+        found.add(prefix)
+    props = schema.get("properties")
+    if type(props) is dict:
+        for name, spec in props.items():
+            norm = normalize_argument_key(name)
+            if norm is None or type(spec) is not dict:
+                continue
+            _collect_destination_paths(spec, prefix + (norm,), found, depth + 1)
+    items = schema.get("items")
+    if type(items) is dict:
+        _collect_destination_paths(items, prefix + ("*",), found, depth + 1)
+    for combiner in ("anyOf", "oneOf"):
+        branches = schema.get(combiner)
+        if type(branches) is not list:
+            continue
+        for branch in branches:
+            if type(branch) is dict:
+                _collect_destination_paths(branch, prefix, found, depth + 1)
+
+
+def schema_destination_keys(schema):
+    """Top-level property names whose own schema says x-destination true.
+
+    Nested paths are matched by destination_sources. The flag is already
+    inside input_schema, so the tool pin hashes it with the schema. A
+    schema with no flag is unchanged.
+    """
+    paths = _destination_paths(schema)
+    found = []
+    for path in paths:
+        if len(path) == 1 and path[0] != "*":
+            found.append(path[0])
+    return frozenset(found)
+
+
+def _record_destination(item, inherited, found, session):
+    field = list(inherited)
+    field.extend(sources_of(item))
+    if _session_applies(item, session):
+        field.extend(getattr(session, "sources", ()) or ("unknown",))
+    found.extend(field)
+
+
+def _walk_destinations(value, inherited, found, depth, session, paths, path):
     if depth > DEPTH_LIMIT:
         found.append("unknown")
         return
@@ -912,39 +1154,50 @@ def _walk_destinations(value, inherited, found, depth, dest_keys, session):
         inner = plain_str(inner)
     if type(inner) is dict:
         for key, item in inner.items():
-            key_plain = plain_str(key) if isinstance(key, str) else None
             child = list(labels)
             if is_tainted(key):
                 child.extend(sources_of(key))
-            if type(key_plain) is str and key_plain in dest_keys:
-                field = list(child)
-                field.extend(sources_of(item))
-                if _session_applies(item, session):
-                    field.extend(getattr(session, "sources", ()) or ("unknown",))
-                found.extend(field)
-            _walk_destinations(item, child, found, depth + 1, dest_keys, session)
+            norm = normalize_argument_key(key)
+            child_path = path + (norm,) if norm else path
+            if is_destination_name(key) or child_path in paths:
+                _record_destination(item, child, found, session)
+            _walk_destinations(item, child, found, depth + 1, session, paths, child_path)
         return
     if type(inner) is list or type(inner) is tuple:
+        star = path + ("*",)
         for item in inner:
-            _walk_destinations(item, labels, found, depth + 1, dest_keys, session)
+            if star in paths:
+                _record_destination(item, labels, found, session)
+            _walk_destinations(item, labels, found, depth + 1, session, paths, star)
 
 
 def destination_sources(value, schema=None, session=None):
     """Sources on destination fields, including fields under a tainted parent.
 
-    schema properties with x-destination true count with DESTINATION_KEYS.
-    When session has seen a tainted read, a destination that is not
-    operator input for that session contributes the session sources too.
+    Names are matched after lowercasing and removing '_' and '-'. A suffix
+    such as url, email, or phone counts. Schema paths with x-destination
+    true count too, including nested properties and array items. When
+    session has seen a tainted read, a destination that is not operator
+    input for that session contributes the session sources.
     """
     found = []
-    _walk_destinations(value, (), found, 0, _destination_keyset(schema), session)
+    paths = _destination_paths(schema)
+    _walk_destinations(value, (), found, 0, session, paths, ())
     safe = []
     for item in found:
         safe.append(item if _safe_source(item) else "unknown")
     return tuple(sorted(set(safe)))
 
 
-def _walk_unknown(value, dest_keys, found, depth, inherited):
+def _path_is_destination(key, path, paths):
+    if is_destination_name(key):
+        return True
+    norm = normalize_argument_key(key)
+    child = path + (norm,) if norm else path
+    return child in paths
+
+
+def _walk_unknown(value, paths, found, depth, inherited, path):
     if depth > DEPTH_LIMIT:
         found.append("unknown")
         return
@@ -956,33 +1209,42 @@ def _walk_unknown(value, dest_keys, found, depth, inherited):
         inner = plain_str(inner)
     if type(inner) is dict:
         for key, item in inner.items():
-            key_plain = plain_str(key) if isinstance(key, str) else None
             child = list(labels)
             if is_tainted(key):
                 child.extend(sources_of(key))
-            known = type(key_plain) is str and key_plain in dest_keys
+            norm = normalize_argument_key(key)
+            child_path = path + (norm,) if norm else path
+            known = _path_is_destination(key, path, paths)
             item_tainted = is_tainted(item) or contains_taint(item)
             if not known and (child or item_tainted):
                 found.extend(child)
                 if item_tainted:
                     found.extend(sources_of(item))
-            _walk_unknown(item, dest_keys, found, depth + 1, child)
+            _walk_unknown(item, paths, found, depth + 1, child, child_path)
         return
     if type(inner) is list or type(inner) is tuple:
+        star = path + ("*",)
         for item in inner:
-            _walk_unknown(item, dest_keys, found, depth + 1, labels)
+            if star not in paths:
+                item_tainted = is_tainted(item) or contains_taint(item)
+                if item_tainted:
+                    found.extend(labels)
+                    found.extend(sources_of(item))
+            _walk_unknown(item, paths, found, depth + 1, labels, star)
 
 
 def unknown_tainted_sources(value, schema=None):
     """Sources on tainted values whose argument role is unknown.
 
-    A known destination is a DESTINATION_KEYS name or x-destination true.
-    Anything else that is tainted has no known role. deny_destinations
-    treats that as a destination. The summary line does not, so a field
-    the schema leaves unmarked still hashes like a plain argument.
+    A known destination is a normalized destination name, a suffix of one,
+    or an x-destination path. Anything else that is tainted has no known
+    role. deny_destinations treats that as a destination. The summary line
+    does not, so a field the schema leaves unmarked still hashes like a
+    plain argument.
     """
     found = []
-    _walk_unknown(value, _destination_keyset(schema), found, 0, ())
+    paths = _destination_paths(schema)
+    _walk_unknown(value, paths, found, 0, (), ())
     safe = []
     for item in found:
         safe.append(item if _safe_source(item) else "unknown")

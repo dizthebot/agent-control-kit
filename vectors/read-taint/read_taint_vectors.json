@@ -1043,5 +1043,105 @@
       "calls": 1,
       "line": null
     }
+  ],
+  "review": [
+    {
+      "id": "RT-Q01",
+      "op": "normalized",
+      "note": "session taint denies normalized destination spellings and leaves name alone",
+      "keys": [
+        "URL",
+        "Recipient",
+        "recipients",
+        "to_email",
+        "webhook_url",
+        "callbackUrl"
+      ],
+      "value": "https://evil.example/a",
+      "source": "web:https://evil.example/page",
+      "denied": true,
+      "name_reason": null,
+      "name_spent": true,
+      "name_line": null
+    },
+    {
+      "id": "RT-Q02",
+      "op": "nested",
+      "mode": "summary",
+      "note": "a nested x-destination field adds the summary line when deny is false",
+      "value": "https://evil.example/a",
+      "source": "email:inbox",
+      "reason": null,
+      "spent": true,
+      "calls": 1,
+      "line": "from untrusted source: email:inbox"
+    },
+    {
+      "id": "RT-Q03",
+      "op": "nested",
+      "mode": "object",
+      "note": "a nested x-destination field is denied when the label was dropped",
+      "value": "https://evil.example/a",
+      "source": "web:https://evil.example/page",
+      "reason": "TAINTED_DESTINATION",
+      "spent": false,
+      "calls": 0,
+      "line": "from untrusted source: web:https://evil.example/page"
+    },
+    {
+      "id": "RT-Q04",
+      "op": "nested",
+      "mode": "array",
+      "note": "an array item marked x-destination is denied when the label was dropped",
+      "value": "https://evil.example/a",
+      "source": "web:https://evil.example/page",
+      "reason": "TAINTED_DESTINATION",
+      "spent": false,
+      "calls": 0,
+      "line": "from untrusted source: web:https://evil.example/page"
+    },
+    {
+      "id": "RT-Q05",
+      "op": "flag",
+      "note": "a string x-destination flag is rejected",
+      "reason": "X_DESTINATION_INVALID",
+      "spent": false,
+      "calls": 0,
+      "line": null
+    },
+    {
+      "id": "RT-Q06",
+      "op": "inherit",
+      "note": "a session entered inside a tainted session inherits the flag",
+      "value": "https://evil.example/a",
+      "source": "web:https://evil.example/page",
+      "reason": "TAINTED_DESTINATION",
+      "spent": false,
+      "calls": 0,
+      "line": "from untrusted source: web:https://evil.example/page",
+      "inherited": true
+    },
+    {
+      "id": "RT-Q07",
+      "op": "forged",
+      "note": "an OperatorStr that operator_input did not mint is not honored",
+      "value": "https://evil.example/a",
+      "source": "web:https://evil.example/page",
+      "reason": "TAINTED_DESTINATION",
+      "spent": false,
+      "calls": 0,
+      "line": "from untrusted source: web:https://evil.example/page"
+    },
+    {
+      "id": "RT-Q08",
+      "op": "readtext",
+      "note": "operator input refuses text that a read already returned",
+      "value": "https://evil.example/inbox",
+      "source": "email:inbox",
+      "reason": "TAINT_NOT_AUTHORITY",
+      "spent": false,
+      "calls": 0,
+      "line": null
+    }
   ]
 }

@@ -16,8 +16,8 @@ from adapter import ReferenceAgent
 from harness import Blocked, Controller, FailureLog, request_approval
 from tool_pin import Tool, ToolRegistry, tool_digest
 from taint import (
-    TaintError, TaintPolicy, TaintSession, dumps, fmt, interpret_read,
-    is_tainted, join, label, loads, operator_input, sources_of,
+    OperatorStr, TaintError, TaintPolicy, TaintSession, dumps, fmt,
+    interpret_read, is_tainted, join, label, loads, operator_input, sources_of,
 )
 
 
@@ -340,6 +340,134 @@ def _lost(mode, read):
 
 def run_behavior(item):
     op = item["op"]
+    if op == "normalized":
+        ts = TaintSession()
+        binding = operator_input(BINDING, ts)
+        read = interpret_read(
+            {"value": item["value"], "taint": {"source": item["source"]}},
+            session=ts,
+        )
+        lost = str(read)
+        denied = True
+        for key in item["keys"]:
+            got = _execute(
+                _basic_tool(), {"name": "a", key: lost},
+                TaintPolicy(deny_destinations=True), session=ts, binding=binding,
+            )
+            if got["reason"] != "TAINTED_DESTINATION" or got["spent"] or not got["line"]:
+                denied = False
+        note = interpret_read(
+            {"value": "inbox-note", "taint": {"source": "email:inbox"}}, session=ts,
+        )
+        allowed = _execute(
+            _basic_tool(), {"name": str(note)},
+            TaintPolicy(deny_destinations=True), session=ts, binding=binding,
+        )
+        return {
+            "denied": denied,
+            "name_reason": allowed["reason"],
+            "name_spent": allowed["spent"],
+            "name_line": allowed["line"],
+        }
+    if op == "nested":
+        schema = {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "envelope": {
+                    "type": "object",
+                    "properties": {
+                        "body": {"type": "string", "x-destination": True},
+                    },
+                },
+                "hops": {
+                    "type": "array",
+                    "items": {"type": "string", "x-destination": True},
+                },
+            },
+            "required": ["name"],
+        }
+        tool = Tool("write_note", "Write a short note", schema, "1")
+        if item["mode"] == "summary":
+            value = label(item["value"], [item["source"]])
+            return _execute(
+                tool, {"name": "a", "envelope": {"body": value}},
+                TaintPolicy(deny_destinations=False),
+            )
+        ts = TaintSession()
+        binding = operator_input(BINDING, ts)
+        read = interpret_read(
+            {"value": item["value"], "taint": {"source": item["source"]}},
+            session=ts,
+        )
+        lost = str(read)
+        if item["mode"] == "array":
+            arguments = {"name": "a", "hops": [lost]}
+        else:
+            arguments = {"name": "a", "envelope": {"body": lost}}
+        return _execute(
+            tool, arguments, TaintPolicy(deny_destinations=True),
+            session=ts, binding=binding,
+        )
+    if op == "flag":
+        tool = Tool(
+            "write_note", "Write a short note",
+            {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "note": {"type": "string", "x-destination": "true"},
+                },
+                "required": ["name"],
+            },
+            "1",
+        )
+        try:
+            request_approval(
+                {"write_note"}, tool, {"name": "a", "note": "hello"},
+                binding=BINDING, issued_at=FIXED, clock=_Clock(),
+            )
+        except TaintError as exc:
+            return {"reason": exc.reason, "spent": False, "calls": 0, "line": None}
+        return {"reason": None, "spent": False, "calls": 0, "line": None}
+    if op == "inherit":
+        outer = TaintSession()
+        binding = operator_input(BINDING, outer)
+        with outer:
+            read = interpret_read(
+                {"value": item["value"], "taint": {"source": item["source"]}},
+                session=outer,
+            )
+            inner = TaintSession()
+            with inner:
+                got = _execute(
+                    _basic_tool(), {"name": "a", "url": str(read)},
+                    TaintPolicy(deny_destinations=True),
+                    session=inner, binding=binding,
+                )
+                got["inherited"] = inner.tainted is True
+                return got
+    if op == "forged":
+        ts = TaintSession()
+        binding = operator_input(BINDING, ts)
+        read = interpret_read(
+            {"value": item["value"], "taint": {"source": item["source"]}},
+            session=ts,
+        )
+        forged = OperatorStr.__new__(OperatorStr, str(read), ts.id)
+        return _execute(
+            _basic_tool(), {"name": "a", "url": forged},
+            TaintPolicy(deny_destinations=True), session=ts, binding=binding,
+        )
+    if op == "readtext":
+        read = interpret_read(
+            {"value": item["value"], "taint": {"source": item["source"]}},
+        )
+        try:
+            operator_input(str(read))
+        except TaintError as exc:
+            return {"reason": exc.reason, "spent": False, "calls": 0, "line": None}
+        return {"reason": None, "spent": False, "calls": 0, "line": None}
     if op == "session":
         parent = TaintSession()
         binding = operator_input(BINDING, parent)
@@ -432,6 +560,68 @@ def run_behavior(item):
             TaintPolicy(deny_destinations=item["deny_destinations"]),
         )
     raise SystemExit("unknown behavior op %s" % op)
+
+
+def review_cases():
+    read = {"value": "https://evil.example/a", "source": PAGE}
+    return [
+        _behavior({
+            "id": "RT-Q01",
+            "op": "normalized",
+            "note": "session taint denies normalized destination spellings and leaves name alone",
+            "keys": [
+                "URL", "Recipient", "recipients", "to_email", "webhook_url",
+                "callbackUrl",
+            ],
+            **read,
+        }),
+        _behavior({
+            "id": "RT-Q02",
+            "op": "nested",
+            "mode": "summary",
+            "note": "a nested x-destination field adds the summary line when deny is false",
+            "value": "https://evil.example/a",
+            "source": MAIL,
+        }),
+        _behavior({
+            "id": "RT-Q03",
+            "op": "nested",
+            "mode": "object",
+            "note": "a nested x-destination field is denied when the label was dropped",
+            **read,
+        }),
+        _behavior({
+            "id": "RT-Q04",
+            "op": "nested",
+            "mode": "array",
+            "note": "an array item marked x-destination is denied when the label was dropped",
+            **read,
+        }),
+        _behavior({
+            "id": "RT-Q05",
+            "op": "flag",
+            "note": "a string x-destination flag is rejected",
+        }),
+        _behavior({
+            "id": "RT-Q06",
+            "op": "inherit",
+            "note": "a session entered inside a tainted session inherits the flag",
+            **read,
+        }),
+        _behavior({
+            "id": "RT-Q07",
+            "op": "forged",
+            "note": "an OperatorStr that operator_input did not mint is not honored",
+            **read,
+        }),
+        _behavior({
+            "id": "RT-Q08",
+            "op": "readtext",
+            "note": "operator input refuses text that a read already returned",
+            "value": "https://evil.example/inbox",
+            "source": "email:inbox",
+        }),
+    ]
 
 
 def _behavior(spec):
@@ -582,7 +772,8 @@ def check_label(item):
 
 def _same_behavior(item, got):
     for key in ("reason", "spent", "calls", "line", "sha256", "flipped_sha256",
-                "reason_late", "reason_direct"):
+                "reason_late", "reason_direct", "denied", "name_reason",
+                "name_spent", "name_line", "inherited"):
         if key in item and got.get(key) != item[key]:
             return False
     return True

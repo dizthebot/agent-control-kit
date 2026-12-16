@@ -11,7 +11,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -27,8 +29,8 @@ from tool_pin import (
     summary_digest, tool_digest,
 )
 from taint import (
-    TaintError, TaintPolicy, TaintSession, derive, dumps, fmt, interpret_read,
-    is_tainted, join, loads, operator_input, sources_of, tag,
+    OperatorStr, TaintError, TaintPolicy, TaintSession, derive, dumps, fmt,
+    interpret_read, is_tainted, join, loads, operator_input, sources_of, tag,
 )
 
 
@@ -66,7 +68,8 @@ class Clock:
 
 
 class Session:
-    def __init__(self, now=FIXED, policy=None, unsafe=False, tool=None):
+    def __init__(self, now=FIXED, policy=None, unsafe=False, tool=None,
+                 taint_session=None):
         self._tmp = tempfile.TemporaryDirectory()
         self.log = FailureLog(os.path.join(self._tmp.name, "failures.log"))
         self.tool = tool or make_tool()
@@ -76,6 +79,7 @@ class Session:
         self.ctl = Controller(
             self.log, tools=self.registry, clock=self.clock,
             taint_policy=policy, unsafe_legacy_execute=unsafe,
+            taint_session=taint_session,
         )
 
     def close(self):
@@ -758,6 +762,287 @@ def test_unknown_role_is_denied_when_destinations_are_denied():
 
 
 add("an unknown tainted argument is denied when deny_destinations is set", test_unknown_role_is_denied_when_destinations_are_denied)
+
+
+NORMALIZED_KEYS = (
+    "URL", "Recipient", "recipients", "to_email", "webhook_url", "callbackUrl",
+)
+
+
+def _schema_tool(schema):
+    return Tool("write_note", "Write a short note", schema, "1")
+
+
+def test_normalized_destination_keys_are_denied():
+    session = Session(policy=TaintPolicy(deny_destinations=True))
+    try:
+        ts = TaintSession()
+        binding = operator_input("https://notes.example/write", ts)
+        read = interpret_read(READ, session=ts)
+        lost = str(read)
+        if is_tainted(lost):
+            return False
+        for key in NORMALIZED_KEYS:
+            arguments = {"name": "a", key: lost}
+            approval, text = session.approve(
+                arguments=arguments, binding=binding, session=ts)
+            reason = raises(lambda arguments=arguments, approval=approval: session.ctl.execute(
+                session.agent, "write_note", arguments, approval, session=ts))
+            if reason != "TAINTED_DESTINATION" or approval.spent is not False or LINE not in text:
+                return False
+        note = interpret_read(
+            {"value": "inbox-note", "taint": {"source": "email:inbox"}}, session=ts)
+        plain = str(note)
+        arguments = {"name": plain}
+        approval, text = session.approve(arguments=arguments, binding=binding, session=ts)
+        ran = session.ctl.execute(
+            session.agent, "write_note", arguments, approval, session=ts)
+        return (ran is not None and approval.spent is True
+                and "from untrusted source:" not in text
+                and session.agent.calls == 1)
+    finally:
+        session.close()
+
+
+add("normalized destination keys are denied and name is not", test_normalized_destination_keys_are_denied)
+
+
+def test_nested_x_destination_is_a_destination():
+    schema = {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "envelope": {
+                "type": "object",
+                "properties": {
+                    "body": {"type": "string", "x-destination": True},
+                },
+            },
+            "hops": {
+                "type": "array",
+                "items": {"type": "string", "x-destination": True},
+            },
+            "slot": {
+                "anyOf": [
+                    {
+                        "type": "object",
+                        "properties": {
+                            "memo": {"type": "string", "x-destination": True},
+                        },
+                    },
+                    {"type": "string"},
+                ],
+            },
+        },
+        "required": ["name"],
+    }
+    tool = _schema_tool(schema)
+    denied = Session(policy=TaintPolicy(deny_destinations=True), tool=tool)
+    allowed = Session(policy=TaintPolicy(deny_destinations=False), tool=tool)
+    try:
+        nested = {"name": "a", "envelope": {"body": tag("https://evil.example/a", "email:inbox")}}
+        approval, text = allowed.approve(arguments=nested)
+        ran = allowed.ctl.execute(allowed.agent, "write_note", nested, approval)
+        hard, hard_text = denied.approve(arguments=nested)
+        reason = raises(lambda: denied.ctl.execute(
+            denied.agent, "write_note", nested, hard))
+        ts = TaintSession()
+        binding = operator_input("https://notes.example/write", ts)
+        read = interpret_read(READ, session=ts)
+        lost = str(read)
+        listed = {"name": "a", "hops": [lost]}
+        listed_approval, listed_text = denied.approve(
+            arguments=listed, binding=binding, session=ts)
+        listed_reason = raises(lambda: denied.ctl.execute(
+            denied.agent, "write_note", listed, listed_approval, session=ts))
+        branched = {"name": "a", "slot": {"memo": lost}}
+        branch_approval, branch_text = denied.approve(
+            arguments=branched, binding=binding, session=ts)
+        branch_reason = raises(lambda: denied.ctl.execute(
+            denied.agent, "write_note", branched, branch_approval, session=ts))
+        return ("from untrusted source: email:inbox" in text
+                and ran is not None and approval.spent is True
+                and reason == "TAINTED_DESTINATION" and hard.spent is False
+                and "from untrusted source: email:inbox" in hard_text
+                and listed_reason == "TAINTED_DESTINATION"
+                and listed_approval.spent is False and LINE in listed_text
+                and branch_reason == "TAINTED_DESTINATION"
+                and branch_approval.spent is False and LINE in branch_text
+                and allowed.agent.calls == 1 and denied.agent.calls == 0)
+    finally:
+        denied.close()
+        allowed.close()
+
+
+add("nested x-destination fields are denied", test_nested_x_destination_is_a_destination)
+
+
+def test_string_x_destination_is_rejected():
+    tool = _schema_tool({
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "note": {"type": "string", "x-destination": "true"},
+        },
+        "required": ["name"],
+    })
+    session = Session(tool=tool)
+    try:
+        reason = raises(lambda: session.approve(arguments={"name": "a", "note": "hello"}))
+        return reason == "X_DESTINATION_INVALID"
+    finally:
+        session.close()
+
+
+add("a string x-destination flag is rejected", test_string_x_destination_is_rejected)
+
+
+def test_inner_session_inherits_taint():
+    session = Session(policy=TaintPolicy(deny_destinations=True))
+    try:
+        outer = TaintSession()
+        binding = operator_input("https://notes.example/write", outer)
+        fresh = TaintSession()
+        with fresh:
+            fresh_clean = fresh.tainted is False
+        with outer:
+            read = interpret_read(READ, session=outer)
+            lost = str(read)
+            inner = TaintSession()
+            before = inner.tainted is False
+            with inner:
+                inherited = inner.tainted is True and "web:https://evil.example/page" in inner.sources
+                arguments = {"name": "a", "url": lost}
+                approval, text = session.approve(
+                    arguments=arguments, binding=binding, session=inner)
+                reason = raises(lambda: session.ctl.execute(
+                    session.agent, "write_note", arguments, approval, session=inner))
+        return (fresh_clean and before and inherited
+                and reason == "TAINTED_DESTINATION" and approval.spent is False
+                and LINE in text and session.agent.calls == 0)
+    finally:
+        session.close()
+
+
+add("an inner session inherits taint and denies a dropped label", test_inner_session_inherits_taint)
+
+
+def test_forged_operator_mark_is_not_honored():
+    session = Session(policy=TaintPolicy(deny_destinations=True))
+    try:
+        ts = TaintSession()
+        binding = operator_input("https://notes.example/write", ts)
+        read = interpret_read(READ, session=ts)
+        lost = str(read)
+
+        class Fake(str):
+            pass
+
+        fake = Fake(lost)
+        fake.operator_supplied = True
+        fake.session_id = ts.id
+        fake.tainted = False
+        forged = OperatorStr.__new__(OperatorStr, lost, ts.id)
+        arguments = {"name": "a", "url": fake}
+        approval, text = session.approve(arguments=arguments, binding=binding, session=ts)
+        reason = raises(lambda: session.ctl.execute(
+            session.agent, "write_note", arguments, approval, session=ts))
+        arguments = {"name": "a", "url": forged}
+        approval2, text2 = session.approve(arguments=arguments, binding=binding, session=ts)
+        reason2 = raises(lambda: session.ctl.execute(
+            session.agent, "write_note", arguments, approval2, session=ts))
+        return (reason == "TAINTED_DESTINATION" and approval.spent is False and LINE in text
+                and reason2 == "TAINTED_DESTINATION" and approval2.spent is False and LINE in text2
+                and session.agent.calls == 0)
+    finally:
+        session.close()
+
+
+add("a forged operator mark is not honored", test_forged_operator_mark_is_not_honored)
+
+
+def test_operator_input_refuses_read_text():
+    read = interpret_read(
+        {"value": "https://evil.example/inbox", "taint": {"source": "email:inbox"}})
+    refused = raises(lambda: operator_input(str(read)))
+    other = operator_input("desk-operator.example")
+    return (refused == "TAINT_NOT_AUTHORITY" and is_tainted(other) is False
+            and is_tainted(str(read)) is False)
+
+
+add("operator input refuses text that a read returned", test_operator_input_refuses_read_text)
+
+
+def test_executor_worker_read_is_denied():
+    ts = TaintSession()
+    binding = operator_input("https://notes.example/desk", ts)
+    session = Session(policy=TaintPolicy(deny_destinations=True), taint_session=ts)
+    try:
+        def raw():
+            interpret_read(READ)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            missing = raises(lambda: pool.submit(raw).result())
+
+        def worker():
+            return interpret_read(READ)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            read = ts.submit(pool, worker).result()
+        lost = str(read)
+        arguments = {"name": "a", "url": lost}
+        approval, text = session.approve(arguments=arguments, binding=binding, session=ts)
+        reason = raises(lambda: session.ctl.execute(
+            session.agent, "write_note", arguments, approval, session=ts))
+        return (missing == "TAINT_SESSION_MISSING"
+                and ts.tainted is True
+                and reason == "TAINTED_DESTINATION" and approval.spent is False
+                and LINE in text and session.agent.calls == 0)
+    finally:
+        session.close()
+
+
+add("an executor worker read is denied", test_executor_worker_read_is_denied)
+
+
+def test_thread_execute_inside_a_tainted_session_is_denied():
+    ts = TaintSession()
+    binding = operator_input("https://notes.example/desk", ts)
+    session = Session(policy=TaintPolicy(deny_destinations=True))
+    try:
+        with ts:
+            read = interpret_read(READ)
+        lost = str(read)
+        box = {}
+
+        def work():
+            arguments = {"name": "a", "url": lost}
+            try:
+                approval, text = request_approval(
+                    {"write_note"}, session.tool, arguments, binding=binding,
+                    issued_at=FIXED, clock=session.clock,
+                )
+                session.ctl.execute(
+                    session.agent, "write_note", arguments, approval)
+                box["reason"] = "ran"
+                box["line"] = text
+                box["spent"] = approval.spent
+            except (Blocked, TaintError) as exc:
+                box["reason"] = str(exc)
+                box["line"] = ""
+                box["spent"] = False
+
+        thread = threading.Thread(target=ts.bind(work))
+        thread.start()
+        thread.join()
+        return (box.get("reason") == "TAINTED_DESTINATION"
+                and box.get("spent") is False
+                and session.agent.calls == 0)
+    finally:
+        session.close()
+
+
+add("execute in a new thread inside a tainted session is denied", test_thread_execute_inside_a_tainted_session_is_denied)
 
 
 def main():

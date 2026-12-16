@@ -4,7 +4,7 @@ Test vectors for read-side taint. Another implementation can read `read_taint_ve
 
 A value from `interpret_read` is tainted. A missing taint field uses the source `unknown`. `derive` keeps the sources of its parents. String operations, `fmt`, and `dumps`/`loads` keep them too. A tainted target or destination argument adds one summary line, `from untrusted source: <source>`, and that line is part of the SHA-256. Egress mode `unlisted` denies a tainted host that is not already listed. The rules and the limits are in [docs/READ_TAINT.md](../../docs/READ_TAINT.md).
 
-The file holds 5 propagation cases, 5 reads, 5 summaries, 7 policy decisions, 5 authority refusals, 6 clock verdicts, 16 label operations, 6 session cases, and 14 destination cases. 5+5+5+7+5+6+16+6+14 = 69. The first 33 ids are unchanged. RT-L, RT-Y, RT-N, RT-X, and RT-F are the additions.
+The file holds 5 propagation cases, 5 reads, 5 summaries, 7 policy decisions, 5 authority refusals, 6 clock verdicts, 16 label operations, 6 session cases, 14 destination cases, and 8 review cases. 5+5+5+7+5+6+16+6+14+8 = 77. The first 33 ids are unchanged. RT-L, RT-Y, RT-N, RT-X, RT-F, and RT-Q are the additions.
 
 ## Run
 
@@ -21,9 +21,9 @@ From this folder:
 sha256sum -c SHA256SUMS.txt
 ```
 
-A passing runner prints `read-taint vectors: 69/69` and `RESULT=PASS`. `build_vectors.py` rewrites `read_taint_vectors.json`. The new file should be byte-identical to the committed one.
+A passing runner prints `read-taint vectors: 77/77` and `RESULT=PASS`. `build_vectors.py` rewrites `read_taint_vectors.json`. The new file should be byte-identical to the committed one.
 
-`run_taint.py` at the repository root is the 26 behavioral checks. These vectors are the compatibility set. They do not show that a deployed assistant is safe.
+`run_taint.py` at the repository root is the 34 behavioral checks. These vectors are the compatibility set. They do not show that a deployed assistant is safe.
 
 ## What a match means
 

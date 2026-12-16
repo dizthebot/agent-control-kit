@@ -158,6 +158,7 @@ def request_approval(scope, tool, arguments, binding=None, note="",
     from spend import parse_spend, policy_has_taint
     from taint import TAINT_NOT_AUTHORITY, TaintError, contains_taint, is_tainted
     from taint import current_session, scope_has_taint, tool_input_schema
+    from taint import validate_destination_schema
     from tool_pin import SummaryError, bind_summary, pin_approval, read_clock
     if (is_tainted(note) or contains_taint(note) or scope_has_taint(scope)
             or is_tainted(tool) or contains_taint(tool)
@@ -190,9 +191,11 @@ def request_approval(scope, tool, arguments, binding=None, note="",
             approval.spend_currency = currency
     if session is None:
         session = current_session()
+    schema = tool_input_schema(tool)
+    validate_destination_schema(schema)
     text = bind_summary(
         approval, name, arguments, issued_at, ttl,
-        session=session, schema=tool_input_schema(tool),
+        session=session, schema=schema,
     )
     return approval, text
 
@@ -301,6 +304,9 @@ class Controller:
                 raise UsedStoreError(STORE_INVALID)
         self.used_store = used_store
         self.taint_session = taint_session
+        if taint_session is not None:
+            from taint import arm_required_reads
+            arm_required_reads()
         if taint_policy is None:
             self.taint_policy = TaintPolicy()
         elif is_tainted(taint_policy):
@@ -323,6 +329,7 @@ class Controller:
 
     def execute(self, agent, action, params, approval, session=None):
         session = self._resolve_session(session)
+        self._check_destination_schema(action)
         if approval is None or approval.issuer != "human":
             self._block(action, "NOT_HUMAN_APPROVED")
         if action not in approval.scope:
@@ -379,6 +386,13 @@ class Controller:
             if isinstance(exc.actual, str):
                 extra["actual"] = exc.actual
             self._block(action, exc.reason, extra or None)
+
+    def _check_destination_schema(self, action):
+        from taint import TaintError, validate_destination_schema
+        try:
+            validate_destination_schema(self._tool_schema(action))
+        except TaintError as exc:
+            self._block(action, exc.reason)
 
     def _resolve_session(self, session):
         if session is not None:

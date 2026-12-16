@@ -299,12 +299,13 @@ def main():
     extra = replay.behavior_cases()
     doc["sessions"] = [item for item in extra if item["id"].startswith("RT-Y")]
     doc["destinations"] = [item for item in extra if not item["id"].startswith("RT-Y")]
+    doc["review"] = replay.review_cases()
     text = json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
     with open(OUT, "w", encoding="utf-8") as handle:
         handle.write(text)
     total = sum(len(doc[key]) for key in (
         "propagation", "reads", "summaries", "policy", "authority", "clock",
-        "labels", "sessions", "destinations"))
+        "labels", "sessions", "destinations", "review"))
     print("wrote %s" % OUT)
     print("vectors %d" % total)
 
