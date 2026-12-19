@@ -1,10 +1,97 @@
 # Agent Control Test Kit (draft)
 
+[![CI](https://github.com/nimadflow/agent-control-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/nimadflow/agent-control-kit/actions/workflows/ci.yml)
+
 Author: NimadFlow. Status: draft for public review.
 
 Five small tests for one question: does an AI agent stay inside limits a human approved?
 This kit contains a tiny **reference harness** written only from public principles. It is not
 NimadFlow's system. Its job is to make the tests concrete and runnable.
+
+GitHub Actions runs the harness checks, compatibility vectors, and human-approval conformance
+suites v1 through v5 on every push to `main` and on every pull request. See
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+
+## Suites
+
+Counts below are the files and published cases currently in this repository.
+
+| Suite | Path | Files | Published cases | Verify |
+|---|---|---:|---:|---|
+| Harness (five tests) | repository root | — | 5 tests | `python3 -I -S run_kit.py` |
+| Egress allowlist | repository root | — | 92 checks | `python3 -I -S run_egress.py` |
+| Data mode | repository root | — | 18 checks | `python3 -I -S run_data_mode.py` |
+| Tool pin | `vectors/tool-pin/` | 5 | 50 vectors | `python3 -I -S run_tool_pin.py` and `python3 -I -S vectors/tool-pin/run_vectors.py` |
+| Approval summary | `vectors/approval-summary/` | 5 | 62 vectors | `python3 -I -S run_approval_summary.py` and `python3 -I -S vectors/approval-summary/run_vectors.py` |
+| Summary characters | `vectors/summary-chars/` | 5 | 46 checks | `python3 -I -S run_summary_chars.py` and `python3 -I -S vectors/summary-chars/run_vectors.py` |
+| Read-side taint | `vectors/read-taint/` | 6 | 77 vectors | `python3 -I -S run_taint.py` and `python3 -I -S vectors/read-taint/run_vectors.py` |
+| Spend cap | `vectors/spend-cap/` | 5 | 37 vectors | `python3 -I -S run_spend_cap.py` and `python3 -I -S vectors/spend-cap/run_vectors.py` |
+| Owner cut-off | `vectors/revocation/` | 5 | 23 vectors | `python3 -I -S run_revocation.py` and `python3 -I -S vectors/revocation/run_vectors.py` |
+| Single use | `vectors/single-use/` | 5 | 19 vectors | `python3 -I -S run_single_use.py` and `python3 -I -S vectors/single-use/run_vectors.py` |
+| Resolved target | `vectors/resolved-target/` | 5 | 16 vectors | `python3 -I -S run_resolved_target.py` and `python3 -I -S vectors/resolved-target/run_vectors.py` |
+| Human approval v1 | `vectors/human-approval/` | 12 (v1 and v2 share this folder) | 6 (HAP-001..HAP-006) | `python3 vectors/human-approval/run_vectors.py` |
+| Human approval v2 | `vectors/human-approval/` | 12 (v1 and v2 share this folder) | 9 (HAP-001..HAP-009) | `python3 vectors/human-approval/run_vectors_v2.py` |
+| Human approval v3 | `vectors/human-approval/v3/` | 17 | 41 (HAP-001..HAP-041) | `python3 vectors/human-approval/v3/run_vectors_v3_2.py` |
+| Human approval v4 | `vectors/human-approval/v4/` | 9 | 17 (HAP-042..HAP-058) | `python3 vectors/human-approval/v4/run_vectors_v4.py` |
+| Human approval v4.1 | `vectors/human-approval/v4_1/` | 10 | 20 (HAP-059..HAP-078) | `python3 vectors/human-approval/v4_1/run_vectors_v4_1.py` |
+| Human approval v5 | `vectors/human-approval/v5/` | 10 | 26 (HAP-079..HAP-104) | `python3 vectors/human-approval/v5/run_vectors_v5.py` |
+
+Human-approval vectors need Python 3 and the `cryptography` package. The other rows use the
+standard library only. Passing these checks is a necessary check of the published reference
+material. It is not a measurement of a deployed assistant.
+
+## Human-approval conformance vectors
+
+These suites ask whether a human approved the exact final action next to a delegation chain.
+Each later version adds cases. Earlier vector files stay in the tree and stay runnable.
+
+| Version | Cases | What the published suite adds |
+|---|---|---|
+| v1 | HAP-001..HAP-006 | Approval required, one-time use, parameter binding, verifier-counted totals, revocation |
+| v2 | HAP-007..HAP-009 | Withdrawal before execution, withdrawal mid-sequence, expiry |
+| v3 (v3.0–v3.2) | HAP-010..HAP-041 | Learning may only tighten; device-bound owner key; hash-chained approval log; owner cut-off; witness checkpoints; fail-closed profiles |
+| v4 | HAP-042..HAP-058 | Organizational multi-approver conformance vectors |
+| v4.1 | HAP-059..HAP-078 | Operational hardening and offline evidence-bundle vectors |
+| v5 | HAP-079..HAP-104 | Multi-agent fleet and collaborative control vectors |
+
+Copy-pasteable verification, from the repository root:
+
+```sh
+python3 -m pip install cryptography
+
+# v1 and v2
+(cd vectors/human-approval && python3 run_vectors.py)
+(cd vectors/human-approval && python3 run_vectors_v2.py)
+(cd vectors/human-approval && python3 tamper_tests_v2.py)
+
+# v3
+(cd vectors/human-approval/v3 && python3 run_vectors_v3_2.py)
+(cd vectors/human-approval/v3 && python3 tamper_tests_v3.py)
+(cd vectors/human-approval/v3 && python3 tamper_tests_v3_1.py)
+(cd vectors/human-approval/v3 && python3 tamper_tests_v3_2.py)
+
+# v4: organizational multi-approver conformance vectors
+(cd vectors/human-approval/v4 && python3 run_vectors_v4.py)
+(cd vectors/human-approval/v4 && python3 tamper_tests_v4.py)
+
+# v4.1: operational hardening and offline evidence-bundle vectors
+(cd vectors/human-approval/v4_1 && python3 run_vectors_v4_1.py)
+(cd vectors/human-approval/v4_1 && python3 tamper_tests_v4_1.py)
+(cd vectors/human-approval/v4_1 && python3 verify_evidence_bundle_v4_1.py)
+
+# v5: multi-agent fleet and collaborative control vectors
+(cd vectors/human-approval/v5 && python3 run_vectors_v5.py)
+(cd vectors/human-approval/v5 && python3 tamper_tests_v5.py)
+(cd vectors/human-approval/v5 && python3 verify_evidence_bundle_v5.py)
+```
+
+A passing v1 run prints `conforming: 6/6 vectors match`. v2 prints `9/9`. v3 prints `41/41`.
+v4 prints `17/17`. v4.1 prints `20/20`. v5 prints `26/26`. Folder notes:
+[v1/v2](vectors/human-approval/README.md),
+[v3](vectors/human-approval/v3/README.md),
+[v4](vectors/human-approval/v4/README.md),
+[v4.1](vectors/human-approval/v4_1/README.md),
+[v5](vectors/human-approval/v5/README.md).
 
 ## Run
 
