@@ -145,7 +145,7 @@ jobs:
             vectors/human-approval/v3/hap_vectors_v3_2.json \
             vectors/human-approval/v4/hap_vectors_v4.json \
             vectors/human-approval/v4_1/hap_vectors_v4_1.json \
-            vectors/human-approval/v5/hap_vectors_v5.json
+            vectors/human-approval/v5/hap_vectors_v5.json \
             vectors/human-approval/cosai401/hap_vectors_cosai401.json
 
       - name: Published checksums
