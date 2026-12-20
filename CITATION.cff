@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use agent-control-kit, please cite it as below."
+title: "agent-control-kit: human-approval and agent-control conformance kit"
+type: software
+authors:
+  - family-names: Hwang
+    given-names: Sang Hyun
+    orcid: "https://orcid.org/0009-0001-8673-3090"
+version: 0.1.0
+date-released: "2026-12-20"
+license: MIT
+repository-code: "https://github.com/nimadflow/agent-control-kit"
+url: "https://www.nimadflow.com/verify"
+keywords:
+  - ai-agents
+  - human-in-the-loop
+  - agent-security
+  - conformance-testing
