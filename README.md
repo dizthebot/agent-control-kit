@@ -17,6 +17,30 @@ suites v1 through v5 plus the CoSAI WS4 #401 cases (HAP-105..HAP-107) on every p
 and on every pull request. See
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
+## 60-Second Quickstart
+
+Clone the kit and run the self-check. That one command covers the harness, published checksums,
+human-approval suites v1 through v5, and the CoSAI WS4 #401 cases HAP-105..HAP-107.
+
+```sh
+git clone https://github.com/nimadflow/agent-control-kit.git
+cd agent-control-kit
+python3 -m pip install cryptography
+python3 -I -S scripts/self_check.py
+```
+
+A passing run ends with `RESULT=PASS`. To run only HAP-105..HAP-107:
+
+```sh
+(cd vectors/human-approval/cosai401 && python3 run_vectors_cosai401.py)
+```
+
+A passing CoSAI #401 run prints `conforming: 3/3 new vectors match` and `RESULT=PASS`.
+
+- Live WebAuthn passkey approval demo: <https://nimadflow.com/approve/>
+- Verification overview and open audit-receipt spec: <https://www.nimadflow.com/verify>
+- Companion `email.send` mapping note: [`vectors/human-approval/cosai401/EMAIL_SEND_MAPPING.md`](vectors/human-approval/cosai401/EMAIL_SEND_MAPPING.md)
+
 ## Suites
 
 Counts below are the files and published cases currently in this repository.
