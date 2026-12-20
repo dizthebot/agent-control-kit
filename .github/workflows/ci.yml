@@ -110,6 +110,8 @@ jobs:
           (cd vectors/human-approval/v5 && python3 run_vectors_v5.py)
           (cd vectors/human-approval/v5 && python3 tamper_tests_v5.py)
           (cd vectors/human-approval/v5 && python3 verify_evidence_bundle_v5.py)
+          (cd vectors/human-approval/cosai401 && python3 run_vectors_cosai401.py)
+          (cd vectors/human-approval/cosai401 && python3 tamper_tests_cosai401.py)
 
       - name: Rebuild published vectors and compare bytes
         run: |
@@ -128,6 +130,7 @@ jobs:
           (cd vectors/human-approval/v4 && python3 build_vectors_v4.py)
           (cd vectors/human-approval/v4_1 && python3 build_vectors_v4_1.py)
           (cd vectors/human-approval/v5 && python3 build_vectors_v5.py)
+          (cd vectors/human-approval/cosai401 && python3 build_vectors_cosai401.py)
           git diff --exit-code -- \
             vectors/tool-pin/tool_pin_vectors.json \
             vectors/approval-summary/approval_summary_vectors.json \
@@ -143,6 +146,7 @@ jobs:
             vectors/human-approval/v4/hap_vectors_v4.json \
             vectors/human-approval/v4_1/hap_vectors_v4_1.json \
             vectors/human-approval/v5/hap_vectors_v5.json
+            vectors/human-approval/cosai401/hap_vectors_cosai401.json
 
       - name: Published checksums
         run: |
@@ -154,6 +158,7 @@ jobs:
           (cd vectors/human-approval/v4 && sha256sum -c SHA256SUMS.txt)
           (cd vectors/human-approval/v4_1 && sha256sum -c SHA256SUMS.txt)
           (cd vectors/human-approval/v5 && sha256sum -c SHA256SUMS.txt)
+          (cd vectors/human-approval/cosai401 && sha256sum -c SHA256SUMS.txt)
           (cd vectors/tool-pin && sha256sum -c SHA256SUMS.txt)
           (cd vectors/approval-summary && sha256sum -c SHA256SUMS.txt)
           (cd vectors/summary-chars && sha256sum -c SHA256SUMS.txt)
