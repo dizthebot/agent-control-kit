@@ -169,6 +169,12 @@ jobs:
           (cd vectors/resolved-target && sha256sum -c SHA256SUMS.txt)
           (cd anchors/2026-12-15 && sha256sum -c SHA256SUMS.txt)
 
+      - name: One-command self-check
+        run: |
+          set -euo pipefail
+          python3 -I -S scripts/self_check.py --json-out "$RUNNER_TEMP/self_check.json"
+          python3 -c "import json,os; d=json.load(open(os.environ['RUNNER_TEMP']+'/self_check.json')); assert d['result']=='PASS' and d['failed']==0, d"
+
       - name: Offline mock trials
         run: |
           set -euo pipefail

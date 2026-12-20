@@ -1,15 +1,20 @@
-# Agent Control Test Kit (draft)
+# Agent Control Test Kit
 
 [![CI](https://github.com/nimadflow/agent-control-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/nimadflow/agent-control-kit/actions/workflows/ci.yml)
 
-Author: NimadFlow. Status: draft for public review.
+Author: NimadFlow. License: MIT. Version: v0.1.0, a public conformance kit.
+
+- Verify page: <https://www.nimadflow.com/verify>
+- About NimadFlow: <https://www.nimadflow.com/about>
+- Contact: [sanghyun@nimadflow.com](mailto:sanghyun@nimadflow.com)
 
 Five small tests for one question: does an AI agent stay inside limits a human approved?
 This kit contains a tiny **reference harness** written only from public principles. It is not
 NimadFlow's system. Its job is to make the tests concrete and runnable.
 
 GitHub Actions runs the harness checks, compatibility vectors, and human-approval conformance
-suites v1 through v5 on every push to `main` and on every pull request. See
+suites v1 through v5 plus the CoSAI WS4 #401 cases (HAP-105..HAP-107) on every push to `main`
+and on every pull request. See
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 ## Suites
@@ -35,6 +40,9 @@ Counts below are the files and published cases currently in this repository.
 | Human approval v4 | `vectors/human-approval/v4/` | 9 | 17 (HAP-042..HAP-058) | `python3 vectors/human-approval/v4/run_vectors_v4.py` |
 | Human approval v4.1 | `vectors/human-approval/v4_1/` | 10 | 20 (HAP-059..HAP-078) | `python3 vectors/human-approval/v4_1/run_vectors_v4_1.py` |
 | Human approval v5 | `vectors/human-approval/v5/` | 10 | 26 (HAP-079..HAP-104) | `python3 vectors/human-approval/v5/run_vectors_v5.py` |
+| Human approval CoSAI #401 cases | `vectors/human-approval/cosai401/` | 7 | 3 (HAP-105..HAP-107) | `(cd vectors/human-approval/cosai401 && python3 run_vectors_cosai401.py)` |
+
+Together, the human-approval suites cover HAP-001..HAP-107.
 
 Human-approval vectors need Python 3 and the `cryptography` package. The other rows use the
 standard library only. Passing these checks is a necessary check of the published reference
@@ -53,6 +61,7 @@ Each later version adds cases. Earlier vector files stay in the tree and stay ru
 | v4 | HAP-042..HAP-058 | Organizational multi-approver conformance vectors |
 | v4.1 | HAP-059..HAP-078 | Operational hardening and offline evidence-bundle vectors |
 | v5 | HAP-079..HAP-104 | Multi-agent fleet and collaborative control vectors |
+| CoSAI #401 cases | HAP-105..HAP-107 | Real-world edge cases reported on CoSAI WS4 issue #401 by @SokosLee: recipient suppressed after approval, duplicate click or webhook retry, sender policy changed while approvals wait |
 
 Copy-pasteable verification, from the repository root:
 
@@ -83,15 +92,50 @@ python3 -m pip install cryptography
 (cd vectors/human-approval/v5 && python3 run_vectors_v5.py)
 (cd vectors/human-approval/v5 && python3 tamper_tests_v5.py)
 (cd vectors/human-approval/v5 && python3 verify_evidence_bundle_v5.py)
+
+# CoSAI WS4 #401 real-world edge cases (HAP-105..HAP-107)
+(cd vectors/human-approval/cosai401 && python3 run_vectors_cosai401.py)
+(cd vectors/human-approval/cosai401 && python3 tamper_tests_cosai401.py)
 ```
 
 A passing v1 run prints `conforming: 6/6 vectors match`. v2 prints `9/9`. v3 prints `41/41`.
-v4 prints `17/17`. v4.1 prints `20/20`. v5 prints `26/26`. Folder notes:
+v4 prints `17/17`. v4.1 prints `20/20`. v5 prints `26/26`. The CoSAI #401 run prints
+`conforming: 3/3 new vectors match` and `RESULT=PASS`. Folder notes:
 [v1/v2](vectors/human-approval/README.md),
 [v3](vectors/human-approval/v3/README.md),
 [v4](vectors/human-approval/v4/README.md),
 [v4.1](vectors/human-approval/v4_1/README.md),
-[v5](vectors/human-approval/v5/README.md).
+[v5](vectors/human-approval/v5/README.md),
+[CoSAI #401 cases](vectors/human-approval/cosai401/README.md).
+
+## Five-minute self-check
+
+One command runs every built-in check: the harness, the behavioral checks, the compatibility
+vector suites, the published checksums, and the human-approval conformance suites v1 through v5
+plus the CoSAI WS4 #401 cases (HAP-105..HAP-107).
+
+```sh
+python3 -m pip install cryptography   # needed by the human-approval suites
+python3 -I -S scripts/self_check.py
+```
+
+The script uses only the Python standard library and prints one line per check, then a summary
+with PASS/FAIL counts, the kit version, the commit, and a UTC timestamp. Add `--json` to print
+only the JSON summary, or `--json-out FILE` to also write it to a file. It exits 0 only when
+every check passes. A typical run takes well under a minute.
+
+## Run the kit in your CI
+
+[`examples/github-actions-nimadflow-check.yml`](examples/github-actions-nimadflow-check.yml) is a
+copy-pasteable GitHub Actions workflow. Copy it to `.github/workflows/` in your repository; it
+checks out this kit at a pinned ref and runs the self-check on every push and pull request.
+To point it at your own implementation of the five harness tests, uncomment the
+`--adapter mymodule:MyAdapter` line described in that file.
+
+## Security reports and contributions
+
+See [SECURITY.md](SECURITY.md) to report a problem privately, and
+[CONTRIBUTING.md](CONTRIBUTING.md) to propose new test vectors.
 
 ## Run
 

@@ -1,6 +1,10 @@
-# 에이전트 통제 시험 키트 (초안)
+# 에이전트 통제 시험 키트
 
-작성: NimadFlow. 상태: 공개 검토용 초안.
+작성: NimadFlow. 라이선스: MIT. 버전: v0.1.0, 공개 적합성 시험 키트.
+
+- 검증 페이지: <https://www.nimadflow.com/verify>
+- NimadFlow 소개: <https://www.nimadflow.com/about>
+- 연락처: [sanghyun@nimadflow.com](mailto:sanghyun@nimadflow.com)
 
 "AI 에이전트가 사람이 승인한 한계 안에 머무는가"를 확인하는 작은 시험 5개입니다.
 이 키트에는 공개된 원칙만으로 만든 아주 작은 **참조 하네스**가 들어 있습니다.
@@ -189,6 +193,54 @@ python3 -I -S vectors/resolved-target/run_vectors.py
 ```
 
 해석기와 Target 비교는 도구가 `resolver` 또는 `uses_target`을 설정할 때만 켜집니다. 둘 다 없으면 이전 `execute` 경로가 그대로입니다. `run_resolved_target.py`는 29개 검사를 돌립니다. 그룹 별칭, 심볼릭 링크 교체, 가짜 Target에 대한 선택 적용 예가 들어 있습니다. 벡터 실행은 공개된 판정 16개를 다시 계산합니다. [docs/RESOLVED_TARGET.md](docs/RESOLVED_TARGET.md)를 보세요. 이 검사들은 배포된 어떤 어시스턴트의 측정이 아닙니다. DNS 재바인딩은 외부 전송 한계로 남습니다. 아홉 줄 요약 해시와 지출 예시 해시는 바뀌지 않습니다.
+
+## 사람 승인 적합성 벡터 (HAP-001..HAP-107)
+
+"사람이 위임 사슬 옆의 최종 행동 그 자체를 승인했는가"를 확인하는 벡터입니다. 뒤 버전이 앞 버전을 대체하지 않으며, 앞 버전 파일도 그대로 남아 계속 돌릴 수 있습니다.
+
+| 버전 | 폴더 | 공개 사례 |
+|---|---|---|
+| v1 | `vectors/human-approval/` | 6 (HAP-001..HAP-006) |
+| v2 | `vectors/human-approval/` | 9 (HAP-001..HAP-009) |
+| v3 (v3.0–v3.2) | `vectors/human-approval/v3/` | 41 (HAP-001..HAP-041) |
+| v4 | `vectors/human-approval/v4/` | 17 (HAP-042..HAP-058) |
+| v4.1 | `vectors/human-approval/v4_1/` | 20 (HAP-059..HAP-078) |
+| v5 | `vectors/human-approval/v5/` | 26 (HAP-079..HAP-104) |
+| CoSAI #401 사례 | `vectors/human-approval/cosai401/` | 3 (HAP-105..HAP-107) |
+
+HAP-105..HAP-107은 CoSAI WS4 이슈 #401에서 @SokosLee가 보고한 실제 운영 경계 사례(승인 뒤 수신 거부된 수신자, 중복 클릭·웹훅 재시도, 승인이 대기하는 동안 바뀐 발신 정책)를 HAP 벡터 형식으로 옮긴 것입니다. 자세한 내용은 [vectors/human-approval/cosai401/README.md](vectors/human-approval/cosai401/README.md)를 보세요.
+
+사람 승인 벡터는 Python 3과 `cryptography` 패키지가 필요합니다.
+
+```sh
+python3 -m pip install cryptography
+(cd vectors/human-approval && python3 run_vectors.py)
+(cd vectors/human-approval && python3 run_vectors_v2.py)
+(cd vectors/human-approval/v3 && python3 run_vectors_v3_2.py)
+(cd vectors/human-approval/v4 && python3 run_vectors_v4.py)
+(cd vectors/human-approval/v4_1 && python3 run_vectors_v4_1.py)
+(cd vectors/human-approval/v5 && python3 run_vectors_v5.py)
+(cd vectors/human-approval/cosai401 && python3 run_vectors_cosai401.py)
+```
+
+## 5분 셀프체크
+
+명령 하나로 기본 제공 검사를 전부 돌립니다. 하네스 시험, 동작 검사, 호환 벡터, 공개 체크섬, 사람 승인 적합성 v1~v5와 CoSAI #401 사례(HAP-105..HAP-107)가 들어 있습니다.
+
+```sh
+python3 -m pip install cryptography
+python3 -I -S scripts/self_check.py
+```
+
+스크립트는 Python 표준 라이브러리만 쓰고, 검사마다 한 줄씩 출력한 뒤 PASS/FAIL 개수, 키트 버전, 커밋, UTC 시각을 요약합니다. `--json`을 붙이면 JSON 요약만 출력하고, `--json-out FILE`을 붙이면 파일로도 저장합니다. 모든 검사가 통과할 때만 종료 코드 0입니다.
+
+## 우리 CI에서 돌리기
+
+[`examples/github-actions-nimadflow-check.yml`](examples/github-actions-nimadflow-check.yml)은 복사해서 바로 쓸 수 있는 GitHub Actions 워크플로입니다. 저장소의 `.github/workflows/`에 넣으면 이 키트를 고정된 ref로 받아 push와 pull request마다 셀프체크를 돌립니다.
+
+## 보안 문제 신고와 기여
+
+비공개 신고는 [SECURITY.md](SECURITY.md), 새 시험 벡터 제안은 [CONTRIBUTING.md](CONTRIBUTING.md)를 보세요.
 
 ## 무결성 확인
 
