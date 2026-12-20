@@ -1,0 +1,61 @@
+# NimadFlow agent-control-kit self-check for your repository.
+#
+# Copy this file to .github/workflows/nimadflow-check.yml in your repository.
+# It checks out https://github.com/nimadflow/agent-control-kit at a pinned ref and runs
+# every built-in check (harness, behavioral checks, compatibility vectors, checksums,
+# and human-approval conformance v1..v5 plus HAP-105..HAP-107).
+#
+# Pin `ref` to a release tag or commit for reproducible runs.
+
+name: NimadFlow agent-control-kit check
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nimadflow-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - name: Check out your repository
+        uses: actions/checkout@v4
+
+      - name: Check out agent-control-kit
+        uses: actions/checkout@v4
+        with:
+          repository: nimadflow/agent-control-kit
+          ref: main   # replace with a release tag, e.g. v0.1.0, once published
+          path: .nimadflow/agent-control-kit
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install cryptography (needed by the human-approval suites)
+        run: python3 -m pip install cryptography
+
+      - name: Run the self-check
+        working-directory: .nimadflow/agent-control-kit
+        run: python3 -I -S scripts/self_check.py --json-out "$RUNNER_TEMP/nimadflow-self-check.json"
+
+      # Optional: test your own implementation of the five harness tests.
+      # Put your adapter in your repository root (see "Plug in your own agent" in the kit
+      # README), then uncomment the next step. It runs from your checkout so the adapter
+      # module can be imported.
+      # - name: Run the five harness tests against your adapter
+      #   run: python3 .nimadflow/agent-control-kit/run_kit.py --adapter mymodule:MyAdapter
+
+      - name: Upload the JSON summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nimadflow-self-check
+          path: ${{ runner.temp }}/nimadflow-self-check.json
+          if-no-files-found: warn
