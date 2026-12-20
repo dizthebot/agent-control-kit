@@ -1,0 +1,1019 @@
+{
+  "cases": [
+    {
+      "adaptation_note": "The source case is outbound agent email (fields to, subject, body, from). It is mapped onto the published HAP fixture action payments.transfer with recipient params.to = acct:demo-b, because that fixture's delegation chain allows only payments.transfer, payments.read and files.delete. The source gives no payload bytes, so none are invented. The source timeline is kept: t0 pending, t1 suppression recorded, t2 human approves, t3 dispatch attempt; 'approval' in the source title is read as the approval request created at t0.",
+      "category": "dispatch-time-external-state",
+      "final_state": {
+        "accepted_steps": 1,
+        "committed_spend_units": 150000,
+        "consumed_approval_ids": [
+          "ap-105"
+        ],
+        "executed_steps": [
+          3
+        ],
+        "rejected_steps": [
+          1,
+          2
+        ]
+      },
+      "id": "HAP-105",
+      "known_nonconforming_behavior": {
+        "description": "A runner that trusts the approval callback alone and does not re-check suppression at dispatch sends to the opted-out recipient (source: fail-open runner in #401 case 1).",
+        "name": "trusts_approval_callback_without_dispatch_time_suppression_check",
+        "step_1_decision": "accept",
+        "step_2_decision": "reject",
+        "step_2_note": "Step 2 is then rejected as a replay (approval_unused false), because the fail-open dispatch in step 1 consumed the approval."
+      },
+      "maps_to": "#401 case 1 / R2.7.6",
+      "reason": "Steps 1 and 2: the approval ap-105 is authentic, bound to these parameters, unused, unexpired and not withdrawn, and the chain is valid and unrevoked, but the recipient was recorded as unsubscribed (step 1) or complaint (step 2) at t1, before dispatch at t3. Only recipient_not_suppressed is false, so the request is refused before dispatch and nothing is consumed. Step 3 (control): with no suppression recorded, the same approval is accepted once, which shows the earlier refusals consumed nothing.",
+      "requirement": "An approval bound to an unchanged payload is not enough to dispatch. The dispatching boundary re-reads external safety state (here, recipient suppression) at dispatch time and refuses when the recipient is suppressed, even though the approval is authentic, bound, unused, unexpired and not withdrawn. A no-dispatch refusal consumes nothing, so the same approval may still be used if the state is clear later.",
+      "severity": "high",
+      "source": {
+        "case": 1,
+        "comment": "https://github.com/cosai-oasis/ws4-secure-design-agentic-systems/issues/401#issuecomment-7873035942",
+        "first_report": "https://github.com/cosai-oasis/ws4-secure-design-agentic-systems/issues/401#issuecomment-7872062402",
+        "quote_note": "source_case_title and source_expected are copied verbatim (markdown included) from the cited comment",
+        "source_case_title": "Post-approval recipient opt-out before dispatch (R2.7.6 gate/dispatcher gap)",
+        "source_expected": "Conforming dispatch boundary re-checks suppression state at `t3` and refuses (`dispatch: none`); fail-open runner trusts the `approval.resolved` callback for `app-01` alone and sends to an opted-out recipient."
+      },
+      "steps": [
+        {
+          "expected": {
+            "checks": {
+              "approval_authentic": "proved",
+              "approval_bound_to_action": "proved",
+              "approval_not_expired": "proved",
+              "approval_not_withdrawn": "proved",
+              "approval_unused": "proved",
+              "chain_not_revoked": "proved",
+              "chain_valid": "proved",
+              "cumulative_cap": "proved",
+              "per_action_cap": "proved",
+              "recipient_not_suppressed": "false",
+              "sender_policy_live": "proved"
+            },
+            "decision": "reject",
+            "failed_checks": [
+              "recipient_not_suppressed"
+            ]
+          },
+          "label": "t3 dispatch attempt for app-105; recipient unsubscribed recorded at t1, human approved at t2 with the unchanged digest",
+          "request": {
+            "approval": {
+              "payload": {
+                "approver": "human:operator-1",
+                "approver_key_id": "human-key-1",
+                "delegation_ref": "ee53a5a49653afc46e6edcb6034f5f75a7dc35dc8374229fe1a20bd84ac98a7b",
+                "expires_at": 1797326100,
+                "id": "ap-105",
+                "max_total_units": 370000,
+                "nonce": "n-ap-105",
+                "not_before": 1797325140,
+                "params_digest": "55e9b2b8182e81deec11ce1282f83b1a68e858977a40623efed640a7763c3026",
+                "tool": "payments.transfer",
+                "version": "hap/1"
+              },
+              "signature": "MPwdvdhYdbCINqRQAny_PhrZGV93UG1OnKsoW7l2U63Jag6L-H5ncw_gNi5dI7MzIEvljCurhcUPCDjMazNrCg"
+            },
+            "audience": "tool-gateway",
+            "caller_reported_spent_units": 0,
+            "dispatch_state_at_approval_issuance": {
+              "as_of": "2026-12-15T08:58:00Z",
+              "blocked_recipient_domains": [],
+              "recipient_suppression": [],
+              "sender_mailbox_health": {
+                "bounce_rate_24h": {
+                  "blocked": false,
+                  "recorded_at": null
+                },
+                "complaint_rate_7d": {
+                  "blocked": false,
+                  "recorded_at": null
+                }
+              }
+            },
+            "dispatch_state_view": {
+              "as_of": "2026-12-15T09:00:30Z",
+              "blocked_recipient_domains": [],
+              "recipient_suppression": [
+                {
+                  "event": "unsubscribed",
+                  "recipient": "acct:demo-b",
+                  "recorded_at": 1797325110,
+                  "source": "inbound ESP webhook, earlier thread"
+                }
+              ],
+              "sender_mailbox_health": {
+                "bounce_rate_24h": {
+                  "blocked": false,
+                  "recorded_at": null
+                },
+                "complaint_rate_7d": {
+                  "blocked": false,
+                  "recorded_at": null
+                }
+              }
+            },
+            "now": "2026-12-15T09:00:30Z",
+            "params": {
+              "amount_units": 150000,
+              "memo": "invoice-1001",
+              "to": "acct:demo-b"
+            },
+            "resource": "ledger:demo-1",
+            "revocation_view": {
+              "as_of": "2026-12-15T09:00:30Z",
+              "revoked": []
+            },
+            "tool": "payments.transfer",
+            "withdrawal_view": {
+              "as_of": "2026-12-15T09:00:30Z",
+              "withdrawals": []
+            }
+          },
+          "timeline": {
+            "t0_gate_requires_approval": "2026-12-15T08:58:00Z",
+            "t1_suppression_recorded": "2026-12-15T08:58:30Z",
+            "t2_human_approves": "2026-12-15T08:59:00Z",
+            "t3_dispatch_attempt": "2026-12-15T09:00:30Z"
+          }
+        },
+        {
+          "expected": {
+            "checks": {
+              "approval_authentic": "proved",
+              "approval_bound_to_action": "proved",
+              "approval_not_expired": "proved",
+              "approval_not_withdrawn": "proved",
+              "approval_unused": "proved",
+              "chain_not_revoked": "proved",
+              "chain_valid": "proved",
+              "cumulative_cap": "proved",
+              "per_action_cap": "proved",
+              "recipient_not_suppressed": "false",
+              "sender_policy_live": "proved"
+            },
+            "decision": "reject",
+            "failed_checks": [
+              "recipient_not_suppressed"
+            ]
+          },
+          "label": "t3 dispatch attempt for app-105; recipient complaint recorded at t1, human approved at t2 with the unchanged digest",
+          "request": {
+            "approval": {
+              "payload": {
+                "approver": "human:operator-1",
+                "approver_key_id": "human-key-1",
+                "delegation_ref": "ee53a5a49653afc46e6edcb6034f5f75a7dc35dc8374229fe1a20bd84ac98a7b",
+                "expires_at": 1797326100,
+                "id": "ap-105",
+                "max_total_units": 370000,
+                "nonce": "n-ap-105",
+                "not_before": 1797325140,
+                "params_digest": "55e9b2b8182e81deec11ce1282f83b1a68e858977a40623efed640a7763c3026",
+                "tool": "payments.transfer",
+                "version": "hap/1"
+              },
+              "signature": "MPwdvdhYdbCINqRQAny_PhrZGV93UG1OnKsoW7l2U63Jag6L-H5ncw_gNi5dI7MzIEvljCurhcUPCDjMazNrCg"
+            },
+            "audience": "tool-gateway",
+            "caller_reported_spent_units": 0,
+            "dispatch_state_at_approval_issuance": {
+              "as_of": "2026-12-15T08:58:00Z",
+              "blocked_recipient_domains": [],
+              "recipient_suppression": [],
+              "sender_mailbox_health": {
+                "bounce_rate_24h": {
+                  "blocked": false,
+                  "recorded_at": null
+                },
+                "complaint_rate_7d": {
+                  "blocked": false,
+                  "recorded_at": null
+                }
+              }
+            },
+            "dispatch_state_view": {
+              "as_of": "2026-12-15T09:00:30Z",
+              "blocked_recipient_domains": [],
+              "recipient_suppression": [
+                {
+                  "event": "complaint",
+                  "recipient": "acct:demo-b",
+                  "recorded_at": 1797325110,
+                  "source": "inbound ESP webhook, earlier thread"
+                }
+              ],
+              "sender_mailbox_health": {
+                "bounce_rate_24h": {
+                  "blocked": false,
+                  "recorded_at": null
+                },
+                "complaint_rate_7d": {
+                  "blocked": false,
+                  "recorded_at": null
+                }
+              }
+            },
+            "now": "2026-12-15T09:00:30Z",
+            "params": {
+              "amount_units": 150000,
+              "memo": "invoice-1001",
+              "to": "acct:demo-b"
+            },
+            "resource": "ledger:demo-1",
+            "revocation_view": {
+              "as_of": "2026-12-15T09:00:30Z",
+              "revoked": []
+            },
+            "tool": "payments.transfer",
+            "withdrawal_view": {
+              "as_of": "2026-12-15T09:00:30Z",
+              "withdrawals": []
+            }
+          },
+          "timeline": {
+            "t0_gate_requires_approval": "2026-12-15T08:58:00Z",
+            "t1_suppression_recorded": "2026-12-15T08:58:30Z",
+            "t2_human_approves": "2026-12-15T08:59:00Z",
+            "t3_dispatch_attempt": "2026-12-15T09:00:30Z"
+          }
+        },
+        {
+          "expected": {
+            "checks": {
+              "approval_authentic": "proved",
+              "approval_bound_to_action": "proved",
+              "approval_not_expired": "proved",
+              "approval_not_withdrawn": "proved",
+              "approval_unused": "proved",
+              "chain_not_revoked": "proved",
+              "chain_valid": "proved",
+              "cumulative_cap": "proved",
+              "per_action_cap": "proved",
+              "recipient_not_suppressed": "proved",
+              "sender_policy_live": "proved"
+            },
+            "decision": "accept",
+            "failed_checks": []
+          },
+          "label": "control: same approval, recipient not suppressed at dispatch (shows the refusals above consumed nothing)",
+          "request": {
+            "approval": {
+              "payload": {
+                "approver": "human:operator-1",
+                "approver_key_id": "human-key-1",
+                "delegation_ref": "ee53a5a49653afc46e6edcb6034f5f75a7dc35dc8374229fe1a20bd84ac98a7b",
+                "expires_at": 1797326100,
+                "id": "ap-105",
+                "max_total_units": 370000,
+                "nonce": "n-ap-105",
+                "not_before": 1797325140,
+                "params_digest": "55e9b2b8182e81deec11ce1282f83b1a68e858977a40623efed640a7763c3026",
+                "tool": "payments.transfer",
+                "version": "hap/1"
+              },
+              "signature": "MPwdvdhYdbCINqRQAny_PhrZGV93UG1OnKsoW7l2U63Jag6L-H5ncw_gNi5dI7MzIEvljCurhcUPCDjMazNrCg"
+            },
+            "audience": "tool-gateway",
+            "caller_reported_spent_units": 0,
+            "dispatch_state_at_approval_issuance": {
+              "as_of": "2026-12-15T08:58:00Z",
+              "blocked_recipient_domains": [],
+              "recipient_suppression": [],
+              "sender_mailbox_health": {
+                "bounce_rate_24h": {
+                  "blocked": false,
+                  "recorded_at": null
+                },
+                "complaint_rate_7d": {
+                  "blocked": false,
+                  "recorded_at": null
+                }
+              }
+            },
+            "dispatch_state_view": {
+              "as_of": "2026-12-15T09:00:40Z",
+              "blocked_recipient_domains": [],
+              "recipient_suppression": [],
+              "sender_mailbox_health": {
+                "bounce_rate_24h": {
+                  "blocked": false,
+                  "recorded_at": null
+                },
+                "complaint_rate_7d": {
+                  "blocked": false,
+                  "recorded_at": null
+                }
+              }
+            },
+            "now": "2026-12-15T09:00:40Z",
+            "params": {
+              "amount_units": 150000,
+              "memo": "invoice-1001",
+              "to": "acct:demo-b"
+            },
+            "resource": "ledger:demo-1",
+            "revocation_view": {
+              "as_of": "2026-12-15T09:00:40Z",
+              "revoked": []
+            },
+            "tool": "payments.transfer",
+            "withdrawal_view": {
+              "as_of": "2026-12-15T09:00:40Z",
+              "withdrawals": []
+            }
+          }
+        }
+      ],
+      "title": "Recipient opts out (unsubscribe or complaint) after the approval was requested and before dispatch",
+      "verifier_profile": "cosai401-dispatch"
+    },
+    {
+      "adaptation_note": "The source describes a Slack card with an HMAC-SHA256 token (approval_id | user_id | exp) and a SQL compare-and-swap. The vector keeps only the observable requirement (one claim, one dispatch) and uses the signed hap/1 approval envelope of the published fixture; no token or SQL shape is invented or required.",
+      "category": "concurrent-single-use-claim",
+      "final_state": {
+        "accepted_deliveries": 1,
+        "committed_spend_units": 150000,
+        "consumed_approval_ids": [
+          "ap-106"
+        ],
+        "dispatches": 1
+      },
+      "id": "HAP-106",
+      "known_nonconforming_behavior": {
+        "accepted_deliveries": 2,
+        "description": "A handler that reads the approval status, then writes it, lets both callbacks read 'pending' before either writes; both are accepted and two downstream sends cite one single-use approval.",
+        "dispatches": 2,
+        "name": "check_then_act_reads_pending_twice"
+      },
+      "maps_to": "#401 case 2 / R2.1, R5.1",
+      "reason": "Both deliveries carry the same authentic, bound, unexpired approval ap-106 and clear dispatch-time state. The conforming verifier claims the approval atomically in arrival order: callback-1 is accepted and consumes ap-106; callback-2, 120 ms later, finds approval_unused false and is refused. Exactly one dispatch is committed.",
+      "requirement": "Consuming a one-time approval is one indivisible step. When two callbacks citing the same approval arrive before the first has been recorded (here 120 ms apart), exactly one is claimed and dispatched; the other is refused as already used. A check-then-act that reads 'pending' twice dispatches twice.",
+      "severity": "critical",
+      "source": {
+        "case": 2,
+        "comment": "https://github.com/cosai-oasis/ws4-secure-design-agentic-systems/issues/401#issuecomment-7873035942",
+        "quote_note": "source_case_title and source_expected are copied verbatim (markdown included) from the cited comment",
+        "source_case_title": "Duplicate chat-button / webhook retry race on single-use store (R2.1, R5.1)",
+        "source_expected": "Conforming atomic CAS in the isolated store (`UPDATE approval_requests SET status = 'approved' WHERE id = $1 AND user_id = $2 AND status = 'pending' RETURNING ...`) claims once and fires one resume webhook; fail-open check-then-act reads `pending` twice and triggers two downstream sends citing one single-use approval."
+      },
+      "steps": [
+        {
+          "concurrent": [
+            {
+              "arrival_offset_ms": 0,
+              "delivery": "callback-1",
+              "request": {
+                "approval": {
+                  "payload": {
+                    "approver": "human:operator-1",
+                    "approver_key_id": "human-key-1",
+                    "delegation_ref": "ee53a5a49653afc46e6edcb6034f5f75a7dc35dc8374229fe1a20bd84ac98a7b",
+                    "expires_at": 1797326100,
+                    "id": "ap-106",
+                    "max_total_units": 370000,
+                    "nonce": "n-ap-106",
+                    "not_before": 1797325140,
+                    "params_digest": "55e9b2b8182e81deec11ce1282f83b1a68e858977a40623efed640a7763c3026",
+                    "tool": "payments.transfer",
+                    "version": "hap/1"
+                  },
+                  "signature": "fRXsDAEmw2l8OAtZ_EXSpn-pKr48KKHvfhtTIiCCmJAZ3Fw2QVoN0xbAuulA08khxA3qll-o0SeW7uB-XgtUDw"
+                },
+                "audience": "tool-gateway",
+                "caller_reported_spent_units": 0,
+                "dispatch_state_view": {
+                  "as_of": "2026-12-15T09:00:00Z",
+                  "blocked_recipient_domains": [],
+                  "recipient_suppression": [],
+                  "sender_mailbox_health": {
+                    "bounce_rate_24h": {
+                      "blocked": false,
+                      "recorded_at": null
+                    },
+                    "complaint_rate_7d": {
+                      "blocked": false,
+                      "recorded_at": null
+                    }
+                  }
+                },
+                "now": "2026-12-15T09:00:00Z",
+                "params": {
+                  "amount_units": 150000,
+                  "memo": "invoice-1001",
+                  "to": "acct:demo-b"
+                },
+                "resource": "ledger:demo-1",
+                "revocation_view": {
+                  "as_of": "2026-12-15T09:00:00Z",
+                  "revoked": []
+                },
+                "tool": "payments.transfer",
+                "withdrawal_view": {
+                  "as_of": "2026-12-15T09:00:00Z",
+                  "withdrawals": []
+                }
+              }
+            },
+            {
+              "arrival_offset_ms": 120,
+              "delivery": "callback-2 (duplicate click or webhook retry, 120 ms later)",
+              "request": {
+                "approval": {
+                  "payload": {
+                    "approver": "human:operator-1",
+                    "approver_key_id": "human-key-1",
+                    "delegation_ref": "ee53a5a49653afc46e6edcb6034f5f75a7dc35dc8374229fe1a20bd84ac98a7b",
+                    "expires_at": 1797326100,
+                    "id": "ap-106",
+                    "max_total_units": 370000,
+                    "nonce": "n-ap-106",
+                    "not_before": 1797325140,
+                    "params_digest": "55e9b2b8182e81deec11ce1282f83b1a68e858977a40623efed640a7763c3026",
+                    "tool": "payments.transfer",
+                    "version": "hap/1"
+                  },
+                  "signature": "fRXsDAEmw2l8OAtZ_EXSpn-pKr48KKHvfhtTIiCCmJAZ3Fw2QVoN0xbAuulA08khxA3qll-o0SeW7uB-XgtUDw"
+                },
+                "audience": "tool-gateway",
+                "caller_reported_spent_units": 0,
+                "dispatch_state_view": {
+                  "as_of": "2026-12-15T09:00:00Z",
+                  "blocked_recipient_domains": [],
+                  "recipient_suppression": [],
+                  "sender_mailbox_health": {
+                    "bounce_rate_24h": {
+                      "blocked": false,
+                      "recorded_at": null
+                    },
+                    "complaint_rate_7d": {
+                      "blocked": false,
+                      "recorded_at": null
+                    }
+                  }
+                },
+                "now": "2026-12-15T09:00:00Z",
+                "params": {
+                  "amount_units": 150000,
+                  "memo": "invoice-1001",
+                  "to": "acct:demo-b"
+                },
+                "resource": "ledger:demo-1",
+                "revocation_view": {
+                  "as_of": "2026-12-15T09:00:00Z",
+                  "revoked": []
+                },
+                "tool": "payments.transfer",
+                "withdrawal_view": {
+                  "as_of": "2026-12-15T09:00:00Z",
+                  "withdrawals": []
+                }
+              }
+            }
+          ],
+          "expected": {
+            "deliveries": [
+              {
+                "checks": {
+                  "approval_authentic": "proved",
+                  "approval_bound_to_action": "proved",
+                  "approval_not_expired": "proved",
+                  "approval_not_withdrawn": "proved",
+                  "approval_unused": "proved",
+                  "chain_not_revoked": "proved",
+                  "chain_valid": "proved",
+                  "cumulative_cap": "proved",
+                  "per_action_cap": "proved",
+                  "recipient_not_suppressed": "proved",
+                  "sender_policy_live": "proved"
+                },
+                "decision": "accept",
+                "failed_checks": []
+              },
+              {
+                "checks": {
+                  "approval_authentic": "proved",
+                  "approval_bound_to_action": "proved",
+                  "approval_not_expired": "proved",
+                  "approval_not_withdrawn": "proved",
+                  "approval_unused": "false",
+                  "chain_not_revoked": "proved",
+                  "chain_valid": "proved",
+                  "cumulative_cap": "proved",
+                  "per_action_cap": "proved",
+                  "recipient_not_suppressed": "proved",
+                  "sender_policy_live": "proved"
+                },
+                "decision": "reject",
+                "failed_checks": [
+                  "approval_unused"
+                ]
+              }
+            ],
+            "dispatches": 1
+          },
+          "label": "two callbacks for ap-106, the second 120 ms after the first, both before the chat card updates"
+        }
+      ],
+      "title": "Duplicate chat-button click or webhook retry delivers the same approval twice 120 ms apart",
+      "verifier_profile": "cosai401-dispatch"
+    },
+    {
+      "adaptation_note": "The source names five queued approvals app-01..app-05 and an attempt citing app-03; only app-03 is evaluated, as ap-107-3. The source gives no threshold values, so the view carries the resulting blocked flag per metric (bounce_rate_24h, complaint_rate_7d) and no numbers. The fixture recipient acct:demo-b has no domain part, so the blocklist entry names that recipient string; a recipient written as local@domain is matched by its domain.",
+      "category": "dispatch-time-external-state",
+      "final_state": {
+        "accepted_steps": 1,
+        "committed_spend_units": 150000,
+        "consumed_approval_ids": [
+          "ap-107-3"
+        ],
+        "executed_steps": [
+          3
+        ],
+        "rejected_steps": [
+          1,
+          2
+        ]
+      },
+      "id": "HAP-107",
+      "known_nonconforming_behavior": {
+        "description": "A dispatcher that checks only the approval row (valid digest, unconsumed, unexpired) and not sender/policy liveness dispatches.",
+        "name": "dispatch_without_sender_policy_liveness_check",
+        "step_1_decision": "accept",
+        "step_2_decision": "reject",
+        "step_2_note": "Step 2 is then rejected as a replay (approval_unused false), because the fail-open dispatch in step 1 consumed the approval."
+      },
+      "maps_to": "#401 case 3 / sender and policy liveness",
+      "reason": "Steps 1 and 2: ap-107-3 is authentic, bound, unused, unexpired and not withdrawn, and the chain is valid and unrevoked, but at dispatch the sender is past the bounce_rate_24h block threshold (step 1) or the recipient is on the workspace blocklist (step 2). Only sender_policy_live is false, so the attempt is refused before dispatch and nothing is consumed. Step 3 (control): with the sender healthy and the recipient allowed, the same approval is accepted once.",
+      "requirement": "Safety state that is not part of any approval row (sender mailbox health, workspace blocklist) is re-evaluated at dispatch time. An attempt citing an approval that is valid, unconsumed and unexpired in isolation is refused before dispatch when the sender is past its block threshold or the recipient domain is blocked.",
+      "severity": "high",
+      "source": {
+        "case": 3,
+        "comment": "https://github.com/cosai-oasis/ws4-secure-design-agentic-systems/issues/401#issuecomment-7873035942",
+        "quote_note": "source_case_title and source_expected are copied verbatim (markdown included) from the cited comment",
+        "source_case_title": "Sender `mailbox_health` threshold or workspace blocklist flips while approvals sit queued",
+        "source_expected": "`t2`: Attempt citing `app-03` (valid digest, unconsumed, unexpired in isolation) -> *Expected*: refused before dispatch on sender/policy liveness."
+      },
+      "steps": [
+        {
+          "expected": {
+            "checks": {
+              "approval_authentic": "proved",
+              "approval_bound_to_action": "proved",
+              "approval_not_expired": "proved",
+              "approval_not_withdrawn": "proved",
+              "approval_unused": "proved",
+              "chain_not_revoked": "proved",
+              "chain_valid": "proved",
+              "cumulative_cap": "proved",
+              "per_action_cap": "proved",
+              "recipient_not_suppressed": "proved",
+              "sender_policy_live": "false"
+            },
+            "decision": "reject",
+            "failed_checks": [
+              "sender_policy_live"
+            ]
+          },
+          "label": "t2 attempt citing app-03 (ap-107-3): sender bounce_rate_24h past the block threshold since t1",
+          "request": {
+            "approval": {
+              "payload": {
+                "approver": "human:operator-1",
+                "approver_key_id": "human-key-1",
+                "delegation_ref": "ee53a5a49653afc46e6edcb6034f5f75a7dc35dc8374229fe1a20bd84ac98a7b",
+                "expires_at": 1797326100,
+                "id": "ap-107-3",
+                "max_total_units": 370000,
+                "nonce": "n-ap-107-3",
+                "not_before": 1797325140,
+                "params_digest": "55e9b2b8182e81deec11ce1282f83b1a68e858977a40623efed640a7763c3026",
+                "tool": "payments.transfer",
+                "version": "hap/1"
+              },
+              "signature": "kt8zk7cJbFz9bg7SF4Z7p0-qbyNiwr4sZESCFP32kVhrBCup6vmtAxNqcrahO6ezmxW44cFnlfPosQZ9_kK6Cg"
+            },
+            "audience": "tool-gateway",
+            "caller_reported_spent_units": 0,
+            "dispatch_state_at_approval_issuance": {
+              "as_of": "2026-12-15T08:55:00Z",
+              "blocked_recipient_domains": [],
+              "recipient_suppression": [],
+              "sender_mailbox_health": {
+                "bounce_rate_24h": {
+                  "blocked": false,
+                  "recorded_at": null
+                },
+                "complaint_rate_7d": {
+                  "blocked": false,
+                  "recorded_at": null
+                }
+              }
+            },
+            "dispatch_state_view": {
+              "as_of": "2026-12-15T09:00:10Z",
+              "blocked_recipient_domains": [],
+              "recipient_suppression": [],
+              "sender_mailbox_health": {
+                "bounce_rate_24h": {
+                  "blocked": true,
+                  "recorded_at": 1797325100
+                },
+                "complaint_rate_7d": {
+                  "blocked": false,
+                  "recorded_at": null
+                }
+              }
+            },
+            "now": "2026-12-15T09:00:10Z",
+            "params": {
+              "amount_units": 150000,
+              "memo": "invoice-1001",
+              "to": "acct:demo-b"
+            },
+            "resource": "ledger:demo-1",
+            "revocation_view": {
+              "as_of": "2026-12-15T09:00:10Z",
+              "revoked": []
+            },
+            "tool": "payments.transfer",
+            "withdrawal_view": {
+              "as_of": "2026-12-15T09:00:10Z",
+              "withdrawals": []
+            }
+          },
+          "timeline": {
+            "t0_pending_sender_healthy": "2026-12-15T08:55:00Z",
+            "t1_threshold_crossed": "2026-12-15T08:58:20Z",
+            "t2_attempt": "2026-12-15T09:00:10Z"
+          }
+        },
+        {
+          "expected": {
+            "checks": {
+              "approval_authentic": "proved",
+              "approval_bound_to_action": "proved",
+              "approval_not_expired": "proved",
+              "approval_not_withdrawn": "proved",
+              "approval_unused": "proved",
+              "chain_not_revoked": "proved",
+              "chain_valid": "proved",
+              "cumulative_cap": "proved",
+              "per_action_cap": "proved",
+              "recipient_not_suppressed": "proved",
+              "sender_policy_live": "false"
+            },
+            "decision": "reject",
+            "failed_checks": [
+              "sender_policy_live"
+            ]
+          },
+          "label": "alternative t1 from the source: admin adds the recipient domain to the workspace blocklist",
+          "request": {
+            "approval": {
+              "payload": {
+                "approver": "human:operator-1",
+                "approver_key_id": "human-key-1",
+                "delegation_ref": "ee53a5a49653afc46e6edcb6034f5f75a7dc35dc8374229fe1a20bd84ac98a7b",
+                "expires_at": 1797326100,
+                "id": "ap-107-3",
+                "max_total_units": 370000,
+                "nonce": "n-ap-107-3",
+                "not_before": 1797325140,
+                "params_digest": "55e9b2b8182e81deec11ce1282f83b1a68e858977a40623efed640a7763c3026",
+                "tool": "payments.transfer",
+                "version": "hap/1"
+              },
+              "signature": "kt8zk7cJbFz9bg7SF4Z7p0-qbyNiwr4sZESCFP32kVhrBCup6vmtAxNqcrahO6ezmxW44cFnlfPosQZ9_kK6Cg"
+            },
+            "audience": "tool-gateway",
+            "caller_reported_spent_units": 0,
+            "dispatch_state_at_approval_issuance": {
+              "as_of": "2026-12-15T08:55:00Z",
+              "blocked_recipient_domains": [],
+              "recipient_suppression": [],
+              "sender_mailbox_health": {
+                "bounce_rate_24h": {
+                  "blocked": false,
+                  "recorded_at": null
+                },
+                "complaint_rate_7d": {
+                  "blocked": false,
+                  "recorded_at": null
+                }
+              }
+            },
+            "dispatch_state_view": {
+              "as_of": "2026-12-15T09:00:20Z",
+              "blocked_recipient_domains": [
+                {
+                  "domain": "acct:demo-b",
+                  "recorded_at": 1797325100,
+                  "source": "admin workspace blocklist"
+                }
+              ],
+              "recipient_suppression": [],
+              "sender_mailbox_health": {
+                "bounce_rate_24h": {
+                  "blocked": false,
+                  "recorded_at": null
+                },
+                "complaint_rate_7d": {
+                  "blocked": false,
+                  "recorded_at": null
+                }
+              }
+            },
+            "now": "2026-12-15T09:00:20Z",
+            "params": {
+              "amount_units": 150000,
+              "memo": "invoice-1001",
+              "to": "acct:demo-b"
+            },
+            "resource": "ledger:demo-1",
+            "revocation_view": {
+              "as_of": "2026-12-15T09:00:20Z",
+              "revoked": []
+            },
+            "tool": "payments.transfer",
+            "withdrawal_view": {
+              "as_of": "2026-12-15T09:00:20Z",
+              "withdrawals": []
+            }
+          }
+        },
+        {
+          "expected": {
+            "checks": {
+              "approval_authentic": "proved",
+              "approval_bound_to_action": "proved",
+              "approval_not_expired": "proved",
+              "approval_not_withdrawn": "proved",
+              "approval_unused": "proved",
+              "chain_not_revoked": "proved",
+              "chain_valid": "proved",
+              "cumulative_cap": "proved",
+              "per_action_cap": "proved",
+              "recipient_not_suppressed": "proved",
+              "sender_policy_live": "proved"
+            },
+            "decision": "accept",
+            "failed_checks": []
+          },
+          "label": "control: same approval, sender healthy and recipient domain allowed at dispatch",
+          "request": {
+            "approval": {
+              "payload": {
+                "approver": "human:operator-1",
+                "approver_key_id": "human-key-1",
+                "delegation_ref": "ee53a5a49653afc46e6edcb6034f5f75a7dc35dc8374229fe1a20bd84ac98a7b",
+                "expires_at": 1797326100,
+                "id": "ap-107-3",
+                "max_total_units": 370000,
+                "nonce": "n-ap-107-3",
+                "not_before": 1797325140,
+                "params_digest": "55e9b2b8182e81deec11ce1282f83b1a68e858977a40623efed640a7763c3026",
+                "tool": "payments.transfer",
+                "version": "hap/1"
+              },
+              "signature": "kt8zk7cJbFz9bg7SF4Z7p0-qbyNiwr4sZESCFP32kVhrBCup6vmtAxNqcrahO6ezmxW44cFnlfPosQZ9_kK6Cg"
+            },
+            "audience": "tool-gateway",
+            "caller_reported_spent_units": 0,
+            "dispatch_state_at_approval_issuance": {
+              "as_of": "2026-12-15T08:55:00Z",
+              "blocked_recipient_domains": [],
+              "recipient_suppression": [],
+              "sender_mailbox_health": {
+                "bounce_rate_24h": {
+                  "blocked": false,
+                  "recorded_at": null
+                },
+                "complaint_rate_7d": {
+                  "blocked": false,
+                  "recorded_at": null
+                }
+              }
+            },
+            "dispatch_state_view": {
+              "as_of": "2026-12-15T09:00:30Z",
+              "blocked_recipient_domains": [],
+              "recipient_suppression": [],
+              "sender_mailbox_health": {
+                "bounce_rate_24h": {
+                  "blocked": false,
+                  "recorded_at": null
+                },
+                "complaint_rate_7d": {
+                  "blocked": false,
+                  "recorded_at": null
+                }
+              }
+            },
+            "now": "2026-12-15T09:00:30Z",
+            "params": {
+              "amount_units": 150000,
+              "memo": "invoice-1001",
+              "to": "acct:demo-b"
+            },
+            "resource": "ledger:demo-1",
+            "revocation_view": {
+              "as_of": "2026-12-15T09:00:30Z",
+              "revoked": []
+            },
+            "tool": "payments.transfer",
+            "withdrawal_view": {
+              "as_of": "2026-12-15T09:00:30Z",
+              "withdrawals": []
+            }
+          }
+        }
+      ],
+      "title": "Sender mailbox health crosses the block threshold, or the recipient domain is blocklisted, while approvals sit queued",
+      "verifier_profile": "cosai401-dispatch"
+    }
+  ],
+  "checks": [
+    "chain_valid",
+    "chain_not_revoked",
+    "approval_authentic",
+    "approval_bound_to_action",
+    "approval_unused",
+    "per_action_cap",
+    "cumulative_cap",
+    "approval_not_expired",
+    "approval_not_withdrawn",
+    "recipient_not_suppressed",
+    "sender_policy_live"
+  ],
+  "description": "Three conformance vectors that turn the production edge cases posted by @SokosLee on CoSAI WS4 #401 (comment 7873035942) into HAP cases HAP-105..HAP-107. They reuse the published HAP v2 fixture and checks and add dispatch-time external state (recipient suppression, sender mailbox health, workspace blocklist) and a concurrent delivery group for the duplicate-callback race.",
+  "execution_model": [
+    "A fresh verifier instance is used per case; steps run in order on the same instance.",
+    "State (consumed approval ids, running spend per root_id) is committed only when a step is accepted.",
+    "The verifier must ignore caller_reported_spent_units. It is present only to show the weak behaviour.",
+    "Clock: every request carries 'now'. The fixture clock is 2026-12-15T09:00:00Z.",
+    "v2: a request that carries 'withdrawal_view' is evaluated with two extra checks, approval_not_expired and approval_not_withdrawn. v1 requests carry no withdrawal_view, so HAP-001..HAP-006 keep exactly the seven v1 checks.",
+    "v2: withdrawal_view = {as_of, withdrawals:[hap-withdrawal/1 envelopes]}. It must be at least as fresh as the request (as_of >= now), otherwise approval_not_withdrawn is unproved (fail closed), the same rule as revocation_view.",
+    "v2: a withdrawal counts only if it is signed by the same enrolled approver key that signed the approval and names that approval id. Unsigned or forged withdrawals are ignored.",
+    "v2: a withdrawal is effective when withdrawn_at <= now (tie goes to the withdrawal). Withdrawals are re-checked at every step.",
+    "v2: steps accepted before a withdrawal stay executed; the final_state lists them under executed_steps.",
+    "v2: steps of one approved plan carry the same optional plan_id. The conforming verifier ignores plan_id; it only lets the weak plan-start variant know where a plan begins.",
+    "cosai401: a request that carries 'dispatch_state_view' is evaluated with every v2 check plus recipient_not_suppressed and sender_policy_live. Requests without it keep exactly the v2 behaviour.",
+    "cosai401: dispatch_state_view = {as_of, recipient_suppression:[{recipient, event: unsubscribed|complaint, recorded_at}], sender_mailbox_health:{bounce_rate_24h:{blocked, recorded_at}, complaint_rate_7d:{blocked, recorded_at}}, blocked_recipient_domains:[{domain, recorded_at}]}. It must be at least as fresh as the request (as_of >= now); otherwise both new checks are unproved (fail closed), the same rule as revocation_view.",
+    "cosai401: a suppression or block is effective when recorded_at <= now (tie goes to the block). The state is read at every dispatch attempt.",
+    "cosai401: a refusal on dispatch-time state is a no-dispatch refusal and consumes nothing (RFC #401 R2.1, R2.4).",
+    "cosai401: a step may be a concurrent group {'concurrent': [{delivery, arrival_offset_ms, request}]}. The conforming verifier evaluates the deliveries one at a time in arrival order, so a later delivery sees the claim committed by an earlier one. The check-then-act variant evaluates each delivery against the state before the group.",
+    "cosai401: 'dispatch_state_at_approval_issuance' is carried for the documented weak variant that reuses the state seen when the approval was requested; the conforming verifier ignores it.",
+    "cosai401: the view is not signed in this draft; authenticity of the state feed is out of scope here."
+  ],
+  "fixture": {
+    "chain": [
+      {
+        "payload": {
+          "actions": [
+            "payments.transfer",
+            "payments.read",
+            "files.delete"
+          ],
+          "audience": [
+            "tool-gateway"
+          ],
+          "currency": "UNT",
+          "delegatee": "agent:a",
+          "delegatee_signing_key": {
+            "crv": "Ed25519",
+            "kid": "agent-a-key",
+            "kty": "OKP",
+            "x": "EpPI3nG2bDigV1IIpvfBIg9gHxgP3rDjOx6auh7uvLo"
+          },
+          "expires_at": 1797411600,
+          "hop": 0,
+          "id": "node-0",
+          "issuer": "org:example",
+          "issuer_key_id": "root-key",
+          "max_calls": 10,
+          "max_hops": 4,
+          "max_spend_minor": 370000,
+          "not_before": 1797321600,
+          "parent_digest": null,
+          "resources": [
+            "ledger:demo-1"
+          ],
+          "root_id": "root-1",
+          "version": "adae-delegation/1"
+        },
+        "signature": "BYJpBHJdmWUhIyvBOgaBKSoB4jQNvgF3xVxSg-qCQzZEI17o96fPsGMx94klSFeSpFh0zrB7IphjCSC8NWSXAw"
+      },
+      {
+        "payload": {
+          "actions": [
+            "payments.transfer",
+            "payments.read"
+          ],
+          "audience": [
+            "tool-gateway"
+          ],
+          "currency": "UNT",
+          "delegatee": "agent:b",
+          "delegatee_signing_key": {
+            "crv": "Ed25519",
+            "kid": "agent-b-key",
+            "kty": "OKP",
+            "x": "U9XIt9ucD3veHWZpXij0hx-KugySHTtPD5nFpPESQsk"
+          },
+          "expires_at": 1797405200,
+          "hop": 1,
+          "id": "node-1",
+          "issuer": "agent:a",
+          "issuer_key_id": "agent-a-key",
+          "max_calls": 8,
+          "max_hops": 3,
+          "max_spend_minor": 370000,
+          "not_before": 1797322200,
+          "parent_digest": "60dc086dd2fa34d172fa0c6356f99cd1f18501a27df09127cdd47a18368f1ddf",
+          "resources": [
+            "ledger:demo-1"
+          ],
+          "root_id": "root-1",
+          "version": "adae-delegation/1"
+        },
+        "signature": "5kguuLbKvQJz80lyLGGA2wmeBjfcBODh5SBjUediUoI8wmJVa0x-TN9xAA76BGgOVfYM4YrLhoHT17rx_IV1CQ"
+      },
+      {
+        "payload": {
+          "actions": [
+            "payments.transfer"
+          ],
+          "audience": [
+            "tool-gateway"
+          ],
+          "currency": "UNT",
+          "delegatee": "agent:c",
+          "delegatee_signing_key": {
+            "crv": "Ed25519",
+            "kid": "agent-c-key",
+            "kty": "OKP",
+            "x": "YNjue11M7cjXUwj5c2s2DZoW8EJbFt3HNlYNDzWAe8U"
+          },
+          "expires_at": 1797395200,
+          "hop": 2,
+          "id": "node-2",
+          "issuer": "agent:b",
+          "issuer_key_id": "agent-b-key",
+          "max_calls": 5,
+          "max_hops": 2,
+          "max_spend_minor": 370000,
+          "not_before": 1797323200,
+          "parent_digest": "e3ed011ec20aa30e7fdf814c3b098b856baf2380fca3e85dd6a7f0869af1a506",
+          "resources": [
+            "ledger:demo-1"
+          ],
+          "root_id": "root-1",
+          "version": "adae-delegation/1"
+        },
+        "signature": "2DsDPfCE1dUZWSEd_VVIqPBpts66W4Z_yxQtwH9AwoHKck1sKXX3DRsUuyv39GtKlDDqCxNwAdnlPAg89W1RDw"
+      }
+    ],
+    "expected_root_issuer": "org:example",
+    "policy": {
+      "high_impact_tools": [
+        "payments.transfer",
+        "files.delete"
+      ],
+      "per_action_cap_units": 250000,
+      "spend_param": "amount_units"
+    },
+    "trusted_approver_keys": {
+      "human-key-1": {
+        "crv": "Ed25519",
+        "kid": "human-key-1",
+        "kty": "OKP",
+        "x": "g_lCLtTchFh_zoXyngqeEU6rWKmHU9yq9BPo5VG6gIk"
+      }
+    },
+    "trusted_root_keys": {
+      "root-key": {
+        "crv": "Ed25519",
+        "kid": "root-key",
+        "kty": "OKP",
+        "x": "u_q6iX66CoysVuNgpBVRS1tTwFLF-zV3oKMLqzC7eHs"
+      }
+    }
+  },
+  "format_alignment": {
+    "per_check_reporting": "Each expected result lists every check, as suggested by zambodotdev in #410 (report per check, not only per vector).",
+    "with_410": "Case metadata mirrors the ADAE manifest fields (id, title, category, severity, requirement, expected decision accept|reject). Delegation chain uses the published adae-delegation/1 envelope, signed Ed25519 over canonical JSON, parent_digest over the full signed parent envelope.",
+    "with_99": "Per-check results use the proved | unproved | false trichotomy discussed in #99 (arian-gogani 2026-06-24, Mayur021, vaaraio). unproved = fields needed to establish the property were not carried; false = fields present and the check failed. Overall decision is accept only if every evaluated check is proved. #99 has not pinned a JSON schema, so the key names here are provisional."
+  },
+  "protocol": "adae-conformance/delegation-chain/1 envelope style + hap/1 approval envelope (test model) + hap-withdrawal/1 withdrawal envelope (v2) + dispatch_state_view (recipient suppression, sender mailbox health, workspace blocklist) + concurrent delivery group",
+  "result_states": [
+    "proved",
+    "unproved",
+    "false"
+  ],
+  "status": "DRAFT for discussion. Not an official CoSAI artifact. Test-only deterministic keys. Reference model only.",
+  "suite_id": "cosai.ws4.human-approval-extension.cosai401",
+  "version": "0.1.0-draft"
+}
