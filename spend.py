@@ -20,9 +20,17 @@ line is unchanged on a controller that has no spend policy.
 
 The ledger is append-only and hash-chained. A commit is at-most-once per
 approval. reserve and commit hold one exclusive OS file lock from the
-balance read through the append, and the ledger is read again under that
-lock. A second process sharing the file cannot commit a spend that would
-exceed a cap. The lock is same-host. It is not a network-filesystem lock.
+balance read through the append. After the first verified read, this
+object keeps the head hash, the committed approval ids, the entry list,
+and a digest of the file bytes in memory. On Linux, hash-chain
+verification is skipped while an inotify watch reports no change and the
+inode and size still match. A same-size rewrite is visible to that watch
+even when mtime does not move. If the watch is not available, the ledger
+compares a digest of the file bytes and re-verifies on a mismatch.
+Another process appending under the lock is a change, and the chain is
+verified again. A second process sharing the file cannot commit
+a spend that would exceed a cap. The lock is same-host. It is not a
+network-filesystem lock.
 Two checks in this process still share that lock: the second sees the
 first reservation.
 
@@ -36,7 +44,7 @@ import json
 import os
 import threading
 
-from filelock import ExclusiveLock, LockTimeout
+from filelock import ExclusiveLock, FileChangeWatch, LockTimeout
 from tool_pin import MAX_SAFE_INT, MAX_UNIX, MIN_UNIX
 
 
@@ -414,6 +422,15 @@ def _hex64(value):
     return True
 
 
+def _file_identity(path):
+    """(dev, ino, size, mtime_ns). OSError if the path cannot be stated."""
+    st = os.stat(path)
+    mtime_ns = getattr(st, "st_mtime_ns", None)
+    if mtime_ns is None:
+        mtime_ns = int(st.st_mtime * 1000000000)
+    return (st.st_dev, st.st_ino, st.st_size, mtime_ns)
+
+
 class SpendLedger:
     """Append-only, hash-chained ledger of committed spends.
 
@@ -424,8 +441,10 @@ class SpendLedger:
     recorded head so truncation or rollback fails closed with LEDGER_INVALID.
 
     reserve holds an exclusive OS file lock until commit or release. The
-    lock is on this data file, so a symlink or a hardlink waits too. The
-    balance is read again under that lock. Reservations live in this
+    lock is on this data file, so a symlink or a hardlink waits too. After
+    the first verified read, the balance comes from the in-memory entries
+    while the file identity is unchanged. A size, mtime, or inode change
+    re-reads the file under that lock. Reservations live in this
     process. Another process blocks on the lock, then reads the appended
     lines. The lock is same-host, not a network filesystem. Two ledgers
     opened on the same path in one thread block each other until the
@@ -462,11 +481,25 @@ class SpendLedger:
         self._seen = None
         self._os_depth = 0
         self._os_locked = False
+        self._loaded = False
+        self._ident = None
+        self._head = GENESIS
+        self._cached = []
+        self._committed_ids = set()
+        self._snap = None
+        self._total = 0
+        self._latest = None
+        self._ledger_currency = None
+        self._window_seconds = None
+        self._window_now = None
+        self._window_i = 0
+        self._window_sum = 0
         if not os.path.exists(path):
             try:
                 open(path, "x").close()
             except FileExistsError:
                 pass
+        self._watch = FileChangeWatch(path)
 
     def _begin(self):
         """Thread lock, then the OS lock when this process does not hold it."""
@@ -499,7 +532,7 @@ class SpendLedger:
     def path(self):
         return self._path
 
-    def _text(self):
+    def _bytes(self):
         """The file this lock still guards. A replaced path is a broken ledger."""
         if not self._os.still_current():
             raise SpendError(SPEND_LEDGER_BROKEN)
@@ -507,9 +540,13 @@ class SpendLedger:
         if data is None:
             if self._os.locks_data_file():
                 raise SpendError(SPEND_LEDGER_BROKEN)
-            with open(self._path, encoding="utf-8") as handle:
+            with open(self._path, "rb") as handle:
                 return handle.read()
-        return data.decode("utf-8")
+        return data
+
+    def _text(self):
+        """The file this lock still guards. A replaced path is a broken ledger."""
+        return self._bytes().decode("utf-8")
 
     def _entries(self):
         text = self._text()
@@ -528,25 +565,187 @@ class SpendLedger:
             handle.flush()
             os.fsync(handle.fileno())
 
+    def _identity_holding(self):
+        if not self._os.still_current():
+            raise SpendError(SPEND_LEDGER_BROKEN)
+        try:
+            return _file_identity(self._path)
+        except OSError:
+            raise SpendError(SPEND_LEDGER_BROKEN)
+
+    def _drop_cache(self):
+        self._loaded = False
+        self._ident = None
+        self._cached = []
+        self._committed_ids = set()
+        self._snap = None
+        self._total = 0
+        self._latest = None
+        self._ledger_currency = None
+        self._window_seconds = None
+        self._window_now = None
+        self._window_i = 0
+        self._window_sum = 0
+
+    def _rebuild_totals(self):
+        total = 0
+        latest = None
+        currency = None
+        for entry in self._cached:
+            value = entry["amount"]
+            added = _add(total, value)
+            if added is None:
+                self._total = None
+                return
+            total = added
+            at = entry["at"]
+            if latest is None or at > latest:
+                latest = at
+            if currency is None:
+                currency = entry["currency"]
+            elif entry["currency"] != currency:
+                currency = False
+        self._total = total
+        self._latest = latest
+        self._ledger_currency = currency
+        self._window_seconds = None
+        self._window_now = None
+        self._window_i = 0
+        self._window_sum = 0
+
+    def _window_sum_holding(self, policy, now):
+        cutoff = now - policy.window_seconds
+        if (self._window_seconds == policy.window_seconds
+                and self._window_now is not None
+                and now >= self._window_now
+                and self._total is not None):
+            while (self._window_i < len(self._cached)
+                    and self._cached[self._window_i]["at"] <= cutoff):
+                self._window_sum -= self._cached[self._window_i]["amount"]
+                self._window_i += 1
+            self._window_now = now
+            return self._window_sum
+        index = 0
+        while (index < len(self._cached)
+                and self._cached[index]["at"] <= cutoff):
+            index += 1
+        window = 0
+        for entry in self._cached[index:]:
+            added = _add(window, entry["amount"])
+            if added is None:
+                return None
+            window = added
+        self._window_seconds = policy.window_seconds
+        self._window_now = now
+        self._window_i = index
+        self._window_sum = window
+        return window
+
+    def _assess_holding(self, policy, held, amount, now):
+        """Same decision as assess_spend, using the in-memory totals."""
+        if not isinstance(policy, SpendPolicy):
+            return SPEND_POLICY_INVALID, None
+        if type(now) is not int or now < MIN_UNIX or now > MAX_UNIX:
+            return "CLOCK_ERROR", None
+        if type(amount) is not int or amount < 1 or amount > MAX_SAFE_INT:
+            return SPEND_AMOUNT_INVALID, None
+        if self._total is None:
+            return assess_spend(policy, self._cached, held, amount, now)
+        if (self._ledger_currency is False
+                or (self._ledger_currency is not None
+                    and self._ledger_currency != policy.currency)):
+            return SPEND_LEDGER_BROKEN, None
+        window = self._window_sum_holding(policy, now)
+        total = self._total
+        if window is None:
+            return SPEND_AMOUNT_INVALID, None
+        if self._latest is not None and now < self._latest:
+            return SPEND_CLOCK_REGRESSION, None
+        for value in held:
+            added_window = _add(window, value)
+            added_total = _add(total, value)
+            if added_window is None or added_total is None:
+                return SPEND_AMOUNT_INVALID, None
+            window = added_window
+            total = added_total
+        if amount > policy.per_approval:
+            return SPEND_CAP_EXCEEDED, "per_approval"
+        next_window = _add(window, amount)
+        next_total = _add(total, amount)
+        if next_window is None or next_total is None:
+            return SPEND_AMOUNT_INVALID, None
+        if next_window > policy.window_cap:
+            return SPEND_CAP_EXCEEDED, "window"
+        if next_total > policy.total_cap:
+            return SPEND_CAP_EXCEEDED, "total"
+        return None, None
+
+    def _install_cache(self, entries):
+        committed = set()
+        for entry in entries:
+            committed.add(entry["approval"])
+        self._cached = list(entries)
+        self._committed_ids = committed
+        self._rebuild_totals()
+        self._head = entries[-1]["hash"] if entries else GENESIS
+        self._snap = hashlib.sha256(self._bytes()).hexdigest()
+        self._ident = self._identity_holding()
+        self._loaded = True
+        self._watch.drain()
+
     def _verify_holding(self):
         prev = GENESIS
         try:
             entries = self._entries()
         except (OSError, UnicodeError, ValueError):
+            self._drop_cache()
             return False, "UNPARSEABLE"
         for index, entry in enumerate(entries):
             if not self._shape(entry):
+                self._drop_cache()
                 return False, "LEDGER_INVALID_AT_%d" % index
             digest = entry.get("hash")
             body = {key: value for key, value in entry.items() if key != "hash"}
             if (entry.get("seq") != index or entry.get("prev") != prev
                     or _digest(body) != digest):
+                self._drop_cache()
                 return False, "CHAIN_BROKEN_AT_%d" % index
             prev = digest
         if self._seen is not None and prev != self._seen:
+            self._drop_cache()
             return False, "CHAIN_REWRITTEN"
         self._seen = prev
+        try:
+            self._install_cache(entries)
+        except SpendError:
+            self._drop_cache()
+            return False, "LEDGER_INVALID"
         return True, "OK"
+
+    def _ready_holding(self):
+        """Use the in-memory head when the verified file snapshot still matches."""
+        try:
+            ident = self._identity_holding()
+        except SpendError:
+            self._drop_cache()
+            raise
+        dirty = self._watch.dirtied()
+        if (self._loaded and not dirty and self._ident is not None
+                and ident[0] == self._ident[0] and ident[1] == self._ident[1]
+                and ident[2] == self._ident[2]):
+            return True, "OK"
+        if self._loaded and not self._watch.available:
+            try:
+                snap = hashlib.sha256(self._bytes()).hexdigest()
+            except SpendError:
+                self._drop_cache()
+                raise
+            except (OSError, UnicodeError):
+                self._drop_cache()
+                return False, "UNPARSEABLE"
+            if ident == self._ident and snap == self._snap:
+                return True, "OK"
+        return self._verify_holding()
 
     def _shape(self, entry):
         if type(entry) is not dict:
@@ -617,16 +816,10 @@ class SpendLedger:
         from single_use import LEDGER_INVALID
         self._begin()
         try:
-            ok, _reason = self._verify_holding()
+            ok, _reason = self._ready_holding()
             if not ok:
                 raise SpendError(LEDGER_INVALID)
-            try:
-                committed = self._entries()
-            except (OSError, UnicodeError, ValueError):
-                raise SpendError(LEDGER_INVALID)
-            if not committed:
-                return GENESIS
-            digest = committed[-1].get("hash")
+            digest = self._head
             if type(digest) is not str or len(digest) != 64:
                 raise SpendError(LEDGER_INVALID)
             return digest
@@ -637,12 +830,6 @@ class SpendLedger:
         raise SpendError(SPEND_LEDGER_IS_APPEND_ONLY)
 
     delete = edit
-
-    def _already_committed(self, entries, approval_id):
-        for entry in entries:
-            if type(entry) is dict and entry.get("approval") == approval_id:
-                return True
-        return False
 
     def reserve(self, approval, amount, currency, now, policy):
         """Hold amount against the caps. A denial writes nothing.
@@ -655,27 +842,24 @@ class SpendLedger:
         """
         self._begin()
         try:
-            ok, _reason = self._verify_holding()
+            ok, _reason = self._ready_holding()
             if not ok:
                 raise SpendError(SPEND_LEDGER_BROKEN)
             self._check_revocation(approval)
             approval_id = getattr(approval, "id", None)
             if type(approval_id) is not str:
                 raise SpendError(SPEND_LEDGER_INVALID)
-            try:
-                committed = self._entries()
-            except (OSError, UnicodeError, ValueError):
-                raise SpendError(SPEND_LEDGER_BROKEN)
+            committed = self._cached
             if (getattr(approval, "spent", True) is not False
                     or approval_id in self._held
-                    or self._already_committed(committed, approval_id)):
+                    or approval_id in self._committed_ids):
                 raise SpendError("APPROVAL_ALREADY_USED")
             _require_policy(policy)
             _require_bound_unit(approval, policy)
             if type(currency) is not str or currency != policy.currency:
                 raise SpendError(SPEND_CURRENCY_MISMATCH)
-            reason, cap = assess_spend(
-                policy, committed, list(self._held.values()), amount, now,
+            reason, cap = self._assess_holding(
+                policy, list(self._held.values()), amount, now,
             )
             if reason is not None:
                 extra = {"cap": cap} if cap else None
@@ -745,15 +929,12 @@ class SpendLedger:
             approval_id = getattr(approval, "id", None)
             if self._held.get(approval_id) != amount:
                 raise SpendError(SPEND_LEDGER_BROKEN)
-            ok, _reason = self._verify_holding()
+            ok, _reason = self._ready_holding()
             if not ok:
                 raise SpendError(SPEND_LEDGER_BROKEN)
             self._check_revocation(approval)
-            try:
-                committed = self._entries()
-            except (OSError, UnicodeError, ValueError):
-                raise SpendError(SPEND_LEDGER_BROKEN)
-            if self._already_committed(committed, approval_id):
+            committed = self._cached
+            if approval_id in self._committed_ids:
                 raise SpendError("APPROVAL_ALREADY_USED")
             _require_policy(policy)
             _require_bound_unit(approval, policy)
@@ -762,15 +943,14 @@ class SpendLedger:
             others = [
                 value for key, value in self._held.items() if key != approval_id
             ]
-            reason, cap = assess_spend(policy, committed, others, amount, now)
+            reason, cap = self._assess_holding(policy, others, amount, now)
             if reason is not None:
                 extra = {"cap": cap} if cap else None
                 raise SpendError(reason, extra)
             self._consume_stores(approval, used_store)
-            entries = committed
-            prev = entries[-1]["hash"] if entries else GENESIS
+            prev = self._head
             body = {
-                "seq": len(entries),
+                "seq": len(committed),
                 "kind": "spend",
                 "amount": amount,
                 "currency": currency,
@@ -781,7 +961,38 @@ class SpendLedger:
             body["hash"] = _digest(body)
             line = json.dumps(body, sort_keys=True) + "\n"
             self._append_line(line)
+            self._cached.append(body)
+            self._committed_ids.add(approval_id)
+            if self._total is not None:
+                added = _add(self._total, amount)
+                self._total = added
+            if self._latest is None or now > self._latest:
+                self._latest = now
+            if self._ledger_currency is None:
+                self._ledger_currency = currency
+            elif self._ledger_currency != currency:
+                self._ledger_currency = False
+            if (self._window_seconds is not None
+                    and self._window_now is not None
+                    and now >= self._window_now):
+                cutoff = now - self._window_seconds
+                if now > cutoff:
+                    added_window = _add(self._window_sum, amount)
+                    self._window_sum = 0 if added_window is None else added_window
+                    if added_window is None:
+                        self._total = None
+            else:
+                self._window_seconds = None
+            self._head = body["hash"]
             self._seen = body["hash"]
+            try:
+                if not self._watch.available:
+                    self._snap = hashlib.sha256(self._bytes()).hexdigest()
+                self._ident = self._identity_holding()
+                self._loaded = True
+                self._watch.drain()
+            except (SpendError, OSError, UnicodeError):
+                self._drop_cache()
             del self._held[approval_id]
             approval.spent = True
             return body

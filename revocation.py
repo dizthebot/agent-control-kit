@@ -14,11 +14,22 @@ The chain matches the spend ledger: each line is canonical JSON, prev is the
 previous hash or 64 zeroes, and hash is SHA-256 of the other fields. The
 memory of the head is this object. A second object that opens the file later
 does not share it. The lock is inside this process.
+
+The first status, verify, or append reads the file and checks the whole
+chain. After that, this object keeps the head hash, the revoked ids, the
+cut timestamp, and a digest of the file bytes in memory. On Linux,
+status skips hash-chain verification while an inotify watch reports no
+change and the inode and size still match. A same-size rewrite is
+visible to that watch even when mtime does not move. If the watch is
+not available, status compares a digest of the file bytes. verify()
+always re-reads and re-checks every line.
 """
 import hashlib
 import json
 import os
 import threading
+
+from filelock import FileChangeWatch
 
 
 GENESIS = "0" * 64
@@ -64,6 +75,15 @@ def _approval_id(value):
 
 def _unix(value):
     return type(value) is int and MIN_UNIX <= value <= MAX_UNIX
+
+
+def _file_identity(path):
+    """(dev, ino, size, mtime_ns). OSError if the path cannot be stated."""
+    st = os.stat(path)
+    mtime_ns = getattr(st, "st_mtime_ns", None)
+    if mtime_ns is None:
+        mtime_ns = int(st.st_mtime * 1000000000)
+    return (st.st_dev, st.st_ino, st.st_size, mtime_ns)
 
 
 def canonical_revoke(approval_id):
@@ -117,12 +137,24 @@ class RevocationRecord:
         self._path = path
         self._lock = threading.RLock()
         self._seen = None
+        self._loaded = False
+        self._ident = None
+        self._head = GENESIS
+        self._count = 0
+        self._revoked = set()
+        self._cut = None
+        self._snap = None
         if not os.path.exists(path):
             open(path, "x").close()
+        self._watch = FileChangeWatch(path)
 
     @property
     def path(self):
         return self._path
+
+    def _bytes(self):
+        with open(self._path, "rb") as handle:
+            return handle.read()
 
     def _entries(self):
         with open(self._path, encoding="utf-8") as handle:
@@ -150,25 +182,83 @@ class RevocationRecord:
             return False
         return True
 
+    def _identity_holding(self):
+        try:
+            return _file_identity(self._path)
+        except OSError:
+            return None
+
+    def _drop_cache(self):
+        self._loaded = False
+        self._ident = None
+        self._revoked = set()
+        self._cut = None
+        self._snap = None
+
+    def _install_cache(self, entries):
+        revoked = set()
+        cut = None
+        for entry in entries:
+            if entry["kind"] == "revoke":
+                revoked.add(entry["approval"])
+            elif entry["kind"] == "revoke_before":
+                if cut is None or entry["before"] > cut:
+                    cut = entry["before"]
+        self._revoked = revoked
+        self._cut = cut
+        self._count = len(entries)
+        self._head = entries[-1]["hash"] if entries else GENESIS
+        try:
+            self._snap = hashlib.sha256(self._bytes()).hexdigest()
+        except OSError:
+            self._snap = None
+        self._ident = self._identity_holding()
+        self._loaded = self._ident is not None and self._snap is not None
+        self._watch.drain()
+
     def _verify_holding(self):
         prev = GENESIS
         try:
             entries = self._entries()
         except (OSError, UnicodeError, ValueError):
+            self._drop_cache()
             return False, "UNPARSEABLE"
         for index, entry in enumerate(entries):
             if not self._shape(entry):
+                self._drop_cache()
                 return False, "RECORD_INVALID_AT_%d" % index
             digest = entry.get("hash")
             body = {key: value for key, value in entry.items() if key != "hash"}
             if (entry.get("seq") != index or entry.get("prev") != prev
                     or _digest(body) != digest):
+                self._drop_cache()
                 return False, "CHAIN_BROKEN_AT_%d" % index
             prev = digest
         if self._seen is not None and prev != self._seen:
+            self._drop_cache()
             return False, "CHAIN_REWRITTEN"
         self._seen = prev
+        self._install_cache(entries)
         return True, "OK"
+
+    def _ready_holding(self):
+        """Use the in-memory head when the verified file snapshot still matches."""
+        ident = self._identity_holding()
+        dirty = self._watch.dirtied()
+        if (self._loaded and not dirty and ident is not None
+                and self._ident is not None
+                and ident[0] == self._ident[0] and ident[1] == self._ident[1]
+                and ident[2] == self._ident[2]):
+            return True, "OK"
+        if self._loaded and not self._watch.available:
+            try:
+                snap = hashlib.sha256(self._bytes()).hexdigest()
+            except OSError:
+                snap = None
+            if (ident is not None and snap is not None
+                    and ident == self._ident and snap == self._snap):
+                return True, "OK"
+        return self._verify_holding()
 
     def verify(self):
         """Return (ok, reason). Does not spend an approval."""
@@ -195,25 +285,14 @@ class RevocationRecord:
         effective cut is the greatest such before. A later entry with a
         smaller before does not move the cut earlier.
         """
-        ok, _reason = self._verify_holding()
+        ok, _reason = self._ready_holding()
         if not ok:
-            return REVOCATION_RECORD_INVALID
-        try:
-            entries = self._entries()
-        except (OSError, UnicodeError, ValueError):
             return REVOCATION_RECORD_INVALID
         approval_id = getattr(approval, "id", None)
         issued = getattr(approval, "issued_at", None)
-        cut = None
-        for entry in entries:
-            if not self._shape(entry):
-                return REVOCATION_RECORD_INVALID
-            if entry["kind"] == "revoke" and entry["approval"] == approval_id:
-                return APPROVAL_REVOKED
-            if entry["kind"] == "revoke_before":
-                if cut is None or entry["before"] > cut:
-                    cut = entry["before"]
-        if cut is not None and (type(issued) is not int or issued <= cut):
+        if approval_id in self._revoked:
+            return APPROVAL_REVOKED
+        if self._cut is not None and (type(issued) is not int or issued <= self._cut):
             return APPROVAL_REVOKED
         return None
 
@@ -262,18 +341,14 @@ class RevocationRecord:
     def _append(self, grant, binding, fields):
         from taint import TaintError, require_human_grant
         with self._lock:
-            ok, _reason = self._verify_holding()
+            ok, _reason = self._ready_holding()
             if not ok:
                 raise RevocationError(REVOCATION_RECORD_INVALID)
             reason = self._status_holding(grant)
             if reason is not None:
                 raise RevocationError(reason)
-            try:
-                entries = self._entries()
-            except (OSError, UnicodeError, ValueError):
-                raise RevocationError(REVOCATION_RECORD_INVALID)
-            prev = entries[-1]["hash"] if entries else GENESIS
-            body = {"seq": len(entries), "prev": prev}
+            prev = self._head
+            body = {"seq": self._count, "prev": prev}
             body.update(fields)
             body["hash"] = _digest(
                 {key: value for key, value in body.items() if key != "hash"}
@@ -285,5 +360,23 @@ class RevocationRecord:
                 raise
             with open(self._path, "a", encoding="utf-8") as handle:
                 handle.write(line)
+            if body.get("kind") == "revoke":
+                self._revoked.add(body["approval"])
+            elif body.get("kind") == "revoke_before":
+                before = body["before"]
+                if self._cut is None or before > self._cut:
+                    self._cut = before
+            self._count += 1
+            self._head = body["hash"]
             self._seen = body["hash"]
+            if not self._watch.available:
+                try:
+                    self._snap = hashlib.sha256(self._bytes()).hexdigest()
+                except OSError:
+                    self._snap = None
+            self._ident = self._identity_holding()
+            self._loaded = self._ident is not None and (
+                self._watch.available or self._snap is not None
+            )
+            self._watch.drain()
             return body
