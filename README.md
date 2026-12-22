@@ -17,6 +17,38 @@ suites v1 through v5 plus the CoSAI WS4 #401 cases (HAP-105..HAP-107) on every p
 and on every pull request. See
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
+## How NimadFlow Intervenes (Architecture & Execution Flow)
+
+NimadFlow sits on the **execution path**, between an AI agent's decision to act and the system that would carry the action out. It does not try to police what the agent thinks or reads. It controls what the agent is allowed to **do**.
+
+```mermaid
+flowchart LR
+  A["AI Agent Request"] --> Q{"Read / query<br/>or irreversible action?"}
+  Q -->|"Read / Query"| P["Pass-through<br/>no friction"]
+  Q -->|"Irreversible action<br/>(payment, delete, send, permission change)"| G["NimadFlow Execution Gate<br/>Fail-Closed<br/>Pre-Execution Intercept<br/>Human Passkey Approval<br/>Scope Lock"]
+  G -->|"Approved: exact action, one time"| E["Single-Use Scoped Execution"]
+  G -->|"No approval, expired, reused,<br/>or out of scope"| B["Blocked: not executed"]
+  E --> R["Cryptographic Verification Receipt<br/>approved action vs. executed result"]
+```
+
+**Where it intervenes, step by step**
+
+1. **AI agent request.** The agent plans its work and asks to call an external tool.
+2. **NimadFlow execution gate (the intervention point, immediately before execution).** The request is intercepted before it reaches the target system. The gate is **fail-closed**: if there is no valid approval, it does not execute. The exact action and its parameters (target, amount, recipient) are fixed and shown to a person, who approves with a **passkey** (for example a fingerprint). The approval is **scope-locked** to that exact action.
+3. **Single-use scoped execution.** Only the approved action runs, only once, and only within the approved scope. A reused, expired, or altered request is rejected.
+4. **Cryptographic verification receipt.** What was approved and what was actually executed are recorded and can be checked afterwards.
+
+| Path | What happens |
+|---|---|
+| **Read / Query** (search, read a document, look up data, draft text) | **No friction, pass-through.** Nothing irreversible happens, so the agent keeps working at full speed. |
+| **Irreversible actions** (payments and transfers, deletion, permission changes, sending email or messages) | **Intercepted and locked** right before execution until a human approves that exact action. |
+
+**Why an execution-path gate, not only prompt guardrails**
+
+Prompt-only guardrails are instructions inside the model's context. The same context can also carry injected text from web pages, documents, or tool output, so a guardrail can be talked around, and nothing outside the model checks whether the instruction was followed. An execution-path gate does not depend on the model obeying: the action has to pass through the gate before it reaches the target system, and without a valid, matching, unused human approval the gate stays closed. The agent can *ask*; it cannot *execute* on its own.
+
+This describes the control pattern. The kit and reference implementations in these repositories are conformance tests and references, not a security proof.
+
 ## 60-Second Quickstart
 
 Clone the kit and run the self-check. That one command covers the harness, published checksums,
