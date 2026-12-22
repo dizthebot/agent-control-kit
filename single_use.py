@@ -21,6 +21,17 @@ the chain, a rewritten file is STORE_INVALID. A fresh object does not
 share that memory. record_witness and check_witness keep a head hash so
 a later process can see truncation or rollback. A mismatch fails closed.
 
+The first consume, head_hash, or verify reads the file and checks the
+whole chain. After that, this object keeps the head hash, the used
+approval ids and nonces, and a digest of the file bytes in memory.
+consume appends one line. On Linux it skips the re-read while an inotify
+watch reports no change and the inode and size still match. A same-size
+rewrite is visible to that watch even when the filesystem leaves mtime
+unchanged. If the watch is not available, consume compares a digest of
+the file bytes and re-verifies on a mismatch. Another process appending
+under the lock is a change, and the chain is verified again. verify()
+always re-reads and re-checks every line.
+
 The lock is same-host. It is not a lock on a network filesystem.
 """
 import hashlib
@@ -28,7 +39,7 @@ import json
 import os
 import threading
 
-from filelock import ExclusiveLock, LockTimeout
+from filelock import ExclusiveLock, FileChangeWatch, LockTimeout
 
 
 GENESIS = "0" * 64
@@ -93,6 +104,15 @@ def _ensure_file(path):
         pass
 
 
+def _file_identity(path):
+    """(dev, ino, size, mtime_ns). OSError if the path cannot be stated."""
+    st = os.stat(path)
+    mtime_ns = getattr(st, "st_mtime_ns", None)
+    if mtime_ns is None:
+        mtime_ns = int(st.st_mtime * 1000000000)
+    return (st.st_dev, st.st_ino, st.st_size, mtime_ns)
+
+
 class UsedApprovalStore:
     """Append-only file of consumed approval ids and nonces."""
 
@@ -106,13 +126,21 @@ class UsedApprovalStore:
         self._lock = threading.RLock()
         self._os = ExclusiveLock(path, timeout=lock_timeout)
         self._seen = None
+        self._loaded = False
+        self._ident = None
+        self._head = GENESIS
+        self._count = 0
+        self._approvals = set()
+        self._nonces = set()
+        self._snap = None
         _ensure_file(path)
+        self._watch = FileChangeWatch(path)
 
     @property
     def path(self):
         return self._path
 
-    def _text(self):
+    def _bytes(self):
         """The file this lock still guards. A replaced path is STORE_INVALID."""
         if not self._os.still_current():
             raise UsedStoreError(STORE_INVALID)
@@ -120,9 +148,13 @@ class UsedApprovalStore:
         if data is None:
             if self._os.locks_data_file():
                 raise UsedStoreError(STORE_INVALID)
-            with open(self._path, encoding="utf-8") as handle:
+            with open(self._path, "rb") as handle:
                 return handle.read()
-        return data.decode("utf-8")
+        return data
+
+    def _text(self):
+        """The file this lock still guards. A replaced path is STORE_INVALID."""
+        return self._bytes().decode("utf-8")
 
     def _entries(self):
         text = self._text()
@@ -159,25 +191,89 @@ class UsedApprovalStore:
             return False
         return True
 
+    def _identity_holding(self):
+        if not self._os.still_current():
+            raise UsedStoreError(STORE_INVALID)
+        try:
+            return _file_identity(self._path)
+        except OSError:
+            raise UsedStoreError(STORE_INVALID)
+
+    def _drop_cache(self):
+        self._loaded = False
+        self._ident = None
+        self._snap = None
+
+    def _install_cache(self, entries):
+        approvals = set()
+        nonces = set()
+        for entry in entries:
+            approvals.add(entry["approval"])
+            nonce = entry.get("nonce")
+            if nonce:
+                nonces.add(nonce)
+        self._approvals = approvals
+        self._nonces = nonces
+        self._count = len(entries)
+        self._head = entries[-1]["hash"] if entries else GENESIS
+        self._snap = hashlib.sha256(self._bytes()).hexdigest()
+        self._ident = self._identity_holding()
+        self._loaded = True
+        self._watch.drain()
+
     def _verify_holding(self):
         prev = GENESIS
         try:
             entries = self._entries()
         except (OSError, UnicodeError, ValueError):
+            self._drop_cache()
             return False, "UNPARSEABLE"
         for index, entry in enumerate(entries):
             if not self._shape(entry):
+                self._drop_cache()
                 return False, "STORE_INVALID_AT_%d" % index
             digest = entry.get("hash")
             body = {key: value for key, value in entry.items() if key != "hash"}
             if (entry.get("seq") != index or entry.get("prev") != prev
                     or _digest(body) != digest):
+                self._drop_cache()
                 return False, "CHAIN_BROKEN_AT_%d" % index
             prev = digest
         if self._seen is not None and prev != self._seen:
+            self._drop_cache()
             return False, "CHAIN_REWRITTEN"
         self._seen = prev
+        try:
+            self._install_cache(entries)
+        except UsedStoreError:
+            self._drop_cache()
+            return False, "STORE_INVALID"
         return True, "OK"
+
+    def _ready_holding(self):
+        """Use the in-memory head when the verified file snapshot still matches."""
+        try:
+            ident = self._identity_holding()
+        except UsedStoreError:
+            self._drop_cache()
+            raise
+        dirty = self._watch.dirtied()
+        if (self._loaded and not dirty and self._ident is not None
+                and ident[0] == self._ident[0] and ident[1] == self._ident[1]
+                and ident[2] == self._ident[2]):
+            return True, "OK"
+        if self._loaded and not self._watch.available:
+            try:
+                snap = hashlib.sha256(self._bytes()).hexdigest()
+            except UsedStoreError:
+                self._drop_cache()
+                raise
+            except (OSError, UnicodeError):
+                self._drop_cache()
+                return False, "UNPARSEABLE"
+            if ident == self._ident and snap == self._snap:
+                return True, "OK"
+        return self._verify_holding()
 
     def _os_acquire(self):
         try:
@@ -220,16 +316,10 @@ class UsedApprovalStore:
         with self._lock:
             self._os_acquire()
             try:
-                ok, _reason = self._verify_holding()
+                ok, _reason = self._ready_holding()
                 if not ok:
                     raise UsedStoreError(STORE_INVALID)
-                try:
-                    entries = self._entries()
-                except (OSError, UnicodeError, ValueError):
-                    raise UsedStoreError(STORE_INVALID)
-                if not entries:
-                    return GENESIS
-                digest = entries[-1].get("hash")
+                digest = self._head
                 if not _hex64(digest):
                     raise UsedStoreError(STORE_INVALID)
                 return digest
@@ -260,16 +350,6 @@ class UsedApprovalStore:
             raise UsedStoreError(STORE_INVALID)
         return approval_id, nonce
 
-    def _already(self, entries, approval_id, nonce):
-        for entry in entries:
-            if type(entry) is not dict:
-                return True
-            if entry.get("approval") == approval_id:
-                return True
-            if nonce != "" and entry.get("nonce") == nonce:
-                return True
-        return False
-
     def consume(self, approval):
         """Record this approval. A second record is APPROVAL_ALREADY_USED.
 
@@ -281,18 +361,15 @@ class UsedApprovalStore:
         with self._lock:
             self._os_acquire()
             try:
-                ok, _reason = self._verify_holding()
+                ok, _reason = self._ready_holding()
                 if not ok:
                     raise UsedStoreError(STORE_INVALID)
-                try:
-                    entries = self._entries()
-                except (OSError, UnicodeError, ValueError):
-                    raise UsedStoreError(STORE_INVALID)
-                if self._already(entries, approval_id, nonce):
+                if (approval_id in self._approvals
+                        or (nonce != "" and nonce in self._nonces)):
                     raise UsedStoreError(APPROVAL_ALREADY_USED)
-                prev = entries[-1]["hash"] if entries else GENESIS
+                prev = self._head
                 body = {
-                    "seq": len(entries),
+                    "seq": self._count,
                     "kind": "used",
                     "approval": approval_id,
                     "nonce": nonce,
@@ -301,7 +378,20 @@ class UsedApprovalStore:
                 body["hash"] = _digest(body)
                 line = json.dumps(body, sort_keys=True) + "\n"
                 self._append_line(line)
+                self._approvals.add(approval_id)
+                if nonce != "":
+                    self._nonces.add(nonce)
+                self._count += 1
+                self._head = body["hash"]
                 self._seen = body["hash"]
+                try:
+                    if not self._watch.available:
+                        self._snap = hashlib.sha256(self._bytes()).hexdigest()
+                    self._ident = self._identity_holding()
+                    self._loaded = True
+                    self._watch.drain()
+                except (UsedStoreError, OSError, UnicodeError):
+                    self._drop_cache()
                 return body
             finally:
                 self._os_release()

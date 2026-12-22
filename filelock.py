@@ -308,3 +308,108 @@ class ExclusiveLock:
             self._mode = "excl"
             self._excl_path = target
             return True
+
+
+class FileChangeWatch:
+    """Linux inotify watch for one path. Other systems report unavailable.
+
+    dirtied() is true when this watch saw a modify, attribute, replace, or
+    delete event since the last drain. The caller drains after its own
+    append so that write is not treated as an external change. A missing
+    watch is unavailable: dirtied() then returns true so the caller
+    re-reads the file.
+    """
+
+    def __init__(self, path):
+        self.path = path
+        self._fd = None
+        self._wd = None
+        self.available = False
+        if os.name != "posix":
+            return
+        try:
+            import ctypes
+            import ctypes.util
+        except ImportError:
+            return
+        libc_name = ctypes.util.find_library("c")
+        if not libc_name:
+            return
+        try:
+            libc = ctypes.CDLL(libc_name, use_errno=True)
+            init1 = libc.inotify_init1
+            add_watch = libc.inotify_add_watch
+        except AttributeError:
+            return
+        init1.argtypes = [ctypes.c_int]
+        init1.restype = ctypes.c_int
+        add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+        add_watch.restype = ctypes.c_int
+        flags = 0x800 | 0x80000  # IN_NONBLOCK | IN_CLOEXEC
+        fd = init1(flags)
+        if fd < 0:
+            fd = libc.inotify_init()
+            if fd < 0:
+                return
+            try:
+                import fcntl
+                flags_fd = fcntl.fcntl(fd, fcntl.F_GETFL)
+                fcntl.fcntl(fd, fcntl.F_SETFL, flags_fd | os.O_NONBLOCK)
+            except (ImportError, OSError):
+                os.close(fd)
+                return
+        # IN_CLOSE_WRITE is omitted: this process closes the data
+        # descriptor after it drains the watch, and that close is not an
+        # external edit. IN_MODIFY already arrives for the write itself.
+        mask = (
+            0x00000002 |  # IN_MODIFY
+            0x00000004 |  # IN_ATTRIB
+            0x00000040 |  # IN_MOVED_FROM
+            0x00000080 |  # IN_MOVED_TO
+            0x00000400 |  # IN_DELETE_SELF
+            0x00000800    # IN_MOVE_SELF
+        )
+        wd = add_watch(fd, os.fsencode(path), mask)
+        if wd < 0:
+            os.close(fd)
+            return
+        self._fd = fd
+        self._wd = wd
+        self._libc = libc
+        self.available = True
+
+    def dirtied(self):
+        """True when the file may have changed, or when no watch is held."""
+        if not self.available or self._fd is None:
+            return True
+        dirty = False
+        while True:
+            try:
+                chunk = os.read(self._fd, 4096)
+            except BlockingIOError:
+                break
+            except OSError:
+                self.available = False
+                return True
+            if not chunk:
+                break
+            dirty = True
+        return dirty
+
+    def drain(self):
+        """Drop events caused by this process's own write."""
+        self.dirtied()
+
+    def close(self):
+        fd = self._fd
+        self._fd = None
+        self._wd = None
+        self.available = False
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def __del__(self):
+        self.close()

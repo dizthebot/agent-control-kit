@@ -64,6 +64,7 @@ in-object spent flag is unchanged.
 """
 import hashlib, json, os, time, uuid
 
+from filelock import FileChangeWatch
 from spend import SpendError, SpendLedger, SpendPolicy, approval_binds_spend
 
 
@@ -230,30 +231,125 @@ def _approval_resolved(tool, arguments, approval, schema):
     return canonical_snapshot(resolver.resolve(arguments))
 
 
+def _file_identity(path):
+    """(dev, ino, size, mtime_ns). OSError if the path cannot be stated."""
+    st = os.stat(path)
+    mtime_ns = getattr(st, "st_mtime_ns", None)
+    if mtime_ns is None:
+        mtime_ns = int(st.st_mtime * 1000000000)
+    return (st.st_dev, st.st_ino, st.st_size, mtime_ns)
+
+
 class FailureLog:
-    """Append-only, hash-chained JSON-lines log. No edit or delete API."""
+    """Append-only, hash-chained JSON-lines log. No edit or delete API.
+
+    The first append reads the file and checks the chain, then keeps the
+    head hash, the next sequence number, and a digest of the file bytes
+    in memory. On Linux, later appends write one line while an inotify
+    watch reports no change and the inode and size still match. A
+    same-size rewrite is visible to that watch even when mtime does not
+    move. If the watch is not available, append compares a digest of the
+    file bytes. verify() always re-reads and re-checks every line.
+    """
     GENESIS = "0" * 64
 
     def __init__(self, path):
         self._path = path
         if not os.path.exists(path):
             open(path, "x").close()
+        self._loaded = False
+        self._ident = None
+        self._head = self.GENESIS
+        self._seq = 0
+        self._verified = False
+        self._snap = None
+        self._watch = FileChangeWatch(path)
 
     @property
     def path(self):
         return self._path
 
+    def _bytes(self):
+        with open(self._path, "rb") as handle:
+            return handle.read()
+
     def _entries(self):
         with open(self._path) as f:
             return [json.loads(line) for line in f if line.strip()]
 
+    def _identity(self):
+        try:
+            return _file_identity(self._path)
+        except OSError:
+            return None
+
+    def _snapshot(self):
+        try:
+            return hashlib.sha256(self._bytes()).hexdigest()
+        except OSError:
+            return None
+
+    def _drop_cache(self):
+        self._loaded = False
+        self._ident = None
+        self._verified = False
+        self._snap = None
+
+    def _install_cache(self, entries, verified):
+        self._seq = len(entries)
+        self._head = entries[-1]["hash"] if entries else self.GENESIS
+        self._ident = self._identity()
+        self._snap = self._snapshot()
+        self._loaded = self._ident is not None and (
+            self._watch.available or self._snap is not None
+        )
+        self._verified = verified and self._loaded
+        self._watch.drain()
+
+    def _load_holding(self):
+        """Read the file. Verify the chain on the first load or after a change."""
+        ident = self._identity()
+        dirty = self._watch.dirtied()
+        if (self._loaded and not dirty and ident is not None
+                and self._ident is not None
+                and ident[0] == self._ident[0] and ident[1] == self._ident[1]
+                and ident[2] == self._ident[2]):
+            return
+        if self._loaded and not self._watch.available:
+            snap = self._snapshot()
+            if (ident is not None and snap is not None
+                    and ident == self._ident and snap == self._snap):
+                return
+        try:
+            entries = self._entries()
+        except ValueError:
+            self._drop_cache()
+            raise
+        verified = True
+        prev = self.GENESIS
+        for i, entry in enumerate(entries):
+            digest = entry.get("hash")
+            body = {k: v for k, v in entry.items() if k != "hash"}
+            if (entry.get("seq") != i or entry.get("prev") != prev
+                    or _digest(body) != digest):
+                verified = False
+                break
+            prev = digest
+        self._install_cache(entries, verified)
+
     def append(self, kind, detail):
-        entries = self._entries()
-        prev = entries[-1]["hash"] if entries else self.GENESIS
-        body = {"seq": len(entries), "kind": kind, "detail": detail, "prev": prev}
+        self._load_holding()
+        body = {"seq": self._seq, "kind": kind, "detail": detail, "prev": self._head}
         body["hash"] = _digest(body)
         with open(self._path, "a") as f:
             f.write(json.dumps(body, sort_keys=True) + "\n")
+        self._seq += 1
+        self._head = body["hash"]
+        self._ident = self._identity()
+        if not self._watch.available:
+            self._snap = self._snapshot()
+        self._loaded = self._ident is not None
+        self._watch.drain()
         return body
 
     def entries(self):
@@ -270,13 +366,16 @@ class FailureLog:
         try:
             entries = self._entries()
         except ValueError:
+            self._drop_cache()
             return False, "UNPARSEABLE"
         for i, e in enumerate(entries):
             h = e.get("hash")
             body = {k: v for k, v in e.items() if k != "hash"}
             if e.get("seq") != i or e.get("prev") != prev or _digest(body) != h:
+                self._drop_cache()
                 return False, "CHAIN_BROKEN_AT_%d" % i
             prev = h
+        self._install_cache(entries, True)
         return True, "OK"
 
 
