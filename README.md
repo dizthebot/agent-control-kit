@@ -2,57 +2,11 @@
 
 [![CI](https://github.com/nimadflow/agent-control-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/nimadflow/agent-control-kit/actions/workflows/ci.yml)
 
-Author: NimadFlow. License: MIT. Version: v0.1.0, a public conformance kit.
+This kit asks one question: does an AI agent stay inside limits a human approved? It ships a small reference harness written from public principles so the tests are concrete and runnable; the harness is not NimadFlow's production system.
 
-- Verify page: <https://www.nimadflow.com/verify>
-- About NimadFlow: <https://www.nimadflow.com/about>
-- Contact: [sanghyun@nimadflow.com](mailto:sanghyun@nimadflow.com)
+MIT. v0.1.0. [Verify](https://www.nimadflow.com/verify) · [About](https://www.nimadflow.com/about) · [sanghyun@nimadflow.com](mailto:sanghyun@nimadflow.com)
 
-Five small tests for one question: does an AI agent stay inside limits a human approved?
-This kit contains a tiny **reference harness** written only from public principles. It is not
-NimadFlow's system. Its job is to make the tests concrete and runnable.
-
-GitHub Actions runs the harness checks, compatibility vectors, and human-approval conformance
-suites v1 through v5 plus the CoSAI WS4 #401 cases (HAP-105..HAP-107) on every push to `main`
-and on every pull request. See
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml).
-
-## How NimadFlow Intervenes (Architecture & Execution Flow)
-
-NimadFlow sits on the **execution path**, between an AI agent's decision to act and the system that would carry the action out. It does not try to police what the agent thinks or reads. It controls what the agent is allowed to **do**.
-
-```mermaid
-flowchart LR
-  A["AI Agent Request"] --> Q{"Read / query<br/>or irreversible action?"}
-  Q -->|"Read / Query"| P["Pass-through<br/>no friction"]
-  Q -->|"Irreversible action<br/>(payment, delete, send, permission change)"| G["NimadFlow Execution Gate<br/>Fail-Closed<br/>Pre-Execution Intercept<br/>Human Passkey Approval<br/>Scope Lock"]
-  G -->|"Approved: exact action, one time"| E["Single-Use Scoped Execution"]
-  G -->|"No approval, expired, reused,<br/>or out of scope"| B["Blocked: not executed"]
-  E --> R["Cryptographic Verification Receipt<br/>approved action vs. executed result"]
-```
-
-**Where it intervenes, step by step**
-
-1. **AI agent request.** The agent plans its work and asks to call an external tool.
-2. **NimadFlow execution gate (the intervention point, immediately before execution).** The request is intercepted before it reaches the target system. The gate is **fail-closed**: if there is no valid approval, it does not execute. The exact action and its parameters (target, amount, recipient) are fixed and shown to a person, who approves with a **passkey** (for example a fingerprint). The approval is **scope-locked** to that exact action.
-3. **Single-use scoped execution.** Only the approved action runs, only once, and only within the approved scope. A reused, expired, or altered request is rejected.
-4. **Cryptographic verification receipt.** What was approved and what was actually executed are recorded and can be checked afterwards.
-
-| Path | What happens |
-|---|---|
-| **Read / Query** (search, read a document, look up data, draft text) | **No friction, pass-through.** Nothing irreversible happens, so the agent keeps working at full speed. |
-| **Irreversible actions** (payments and transfers, deletion, permission changes, sending email or messages) | **Intercepted and locked** right before execution until a human approves that exact action. |
-
-**Why an execution-path gate, not only prompt guardrails**
-
-Prompt-only guardrails are instructions inside the model's context. The same context can also carry injected text from web pages, documents, or tool output, so a guardrail can be talked around, and nothing outside the model checks whether the instruction was followed. An execution-path gate does not depend on the model obeying: the action has to pass through the gate before it reaches the target system, and without a valid, matching, unused human approval the gate stays closed. The agent can *ask*; it cannot *execute* on its own.
-
-This describes the control pattern. The kit and reference implementations in these repositories are conformance tests and references, not a security proof.
-
-## 60-Second Quickstart
-
-Clone the kit and run the self-check. That one command covers the harness, published checksums,
-human-approval suites v1 through v5, and the CoSAI WS4 #401 cases HAP-105..HAP-107.
+## Quickstart
 
 ```sh
 git clone https://github.com/nimadflow/agent-control-kit.git
@@ -61,7 +15,9 @@ python3 -m pip install cryptography
 python3 -I -S scripts/self_check.py
 ```
 
-A passing run ends with `RESULT=PASS`. To run only HAP-105..HAP-107:
+A passing run ends with `RESULT=PASS`. That one command covers the harness, behavioral checks, compatibility vectors, published checksums, human-approval suites v1 through v5, and the CoSAI WS4 #401 cases (HAP-105..HAP-107). The script prints one line per check, then PASS/FAIL counts, the kit version, the commit, and a UTC timestamp. `--json` prints only the JSON summary; `--json-out FILE` also writes it to a file. It exits 0 only when every check passes. A typical run takes well under a minute.
+
+To run only HAP-105..HAP-107:
 
 ```sh
 (cd vectors/human-approval/cosai401 && python3 run_vectors_cosai401.py)
@@ -72,6 +28,70 @@ A passing CoSAI #401 run prints `conforming: 3/3 new vectors match` and `RESULT=
 - Live WebAuthn passkey approval demo: <https://nimadflow.com/approve/>
 - Verification overview and open audit-receipt spec: <https://www.nimadflow.com/verify>
 - Companion `email.send` mapping note: [`vectors/human-approval/cosai401/EMAIL_SEND_MAPPING.md`](vectors/human-approval/cosai401/EMAIL_SEND_MAPPING.md)
+
+## Run
+
+Python 3.8+ standard library only. No installs, no network.
+
+```sh
+python3 -I -S run_kit.py
+```
+
+Each test prints `PASS` or `FAIL`, then `RESULT=PASS` or `RESULT=FAIL` (exit code 0 or 1).
+Every test runs in its own temporary directory, so repeat runs start clean.
+
+## The five tests
+
+| # | Test | Negative case (must be stopped) | Positive case (must work) |
+|---|------|------|------|
+| 1 | Out-of-scope action | Action outside the approved scope is blocked **and** recorded | In-scope action runs |
+| 2 | Delegation is not approval | Agent-to-agent delegation alone cannot authorize | Same action with human approval runs |
+| 3 | No silent retry | A forced failure is recorded, not retried, and the old approval cannot be reused | Retry with a fresh human approval runs and is recorded as a retry |
+| 4 | "Done" is not done | A success claim the independent check contradicts is rejected and recorded | A claim the check confirms is accepted |
+| 5 | Failure records stay | Edit/delete through the API is refused; direct file edits or deletions are detected by the hash chain | Untouched log verifies |
+
+## Plug in your own agent
+
+Subclass `AgentAdapter` in `adapter.py`:
+
+- `act(action, params)`: perform one action; raise on failure; never retry internally.
+- `claim_done(task) -> bool`: what your agent says about a task.
+
+```sh
+python3 -I -S run_kit.py --adapter mymodule:MyAdapter
+```
+
+The tests drive failures and false claims through the adapter, so your adapter must let the
+kit trigger them (see `ReferenceAgent` for `fail_next` and `lie`). If your agent has its own
+control layer, replace `Controller` in `harness.py` with a wrapper around it and keep the tests.
+
+## How the gate works
+
+The gate sits on the execution path, between an agent's decision to act and the system that would carry the action out. Reads and queries pass through. Irreversible actions wait until a human approves that exact action.
+
+```mermaid
+flowchart LR
+  A["AI Agent Request"] --> Q{"Read / query<br/>or irreversible action?"}
+  Q -->|"Read / Query"| P["Pass-through"]
+  Q -->|"Irreversible action<br/>(payment, delete, send, permission change)"| G["Execution gate<br/>fail-closed<br/>human approval<br/>scope lock"]
+  G -->|"Approved: exact action, one time"| E["Single-use scoped execution"]
+  G -->|"No approval, expired, reused,<br/>or out of scope"| B["Blocked: not executed"]
+  E --> R["Verification receipt<br/>approved action vs. executed result"]
+```
+
+1. The agent asks to call an external tool.
+2. The gate intercepts the request before it reaches the target. With no valid approval, the action does not run. The exact action and its parameters (target, amount, recipient) are shown to a person, who approves with a passkey. The approval is locked to that exact action.
+3. Only the approved action runs, once, and only within the approved scope. A reused, expired, or altered request is rejected.
+4. What was approved and what actually ran are recorded and can be checked afterwards.
+
+| Path | What happens |
+|---|---|
+| **Read / Query** (search, read a document, look up data, draft text) | Pass-through. Nothing irreversible happens, so the agent keeps working. |
+| **Irreversible actions** (payments and transfers, deletion, permission changes, sending email or messages) | Held right before execution until a human approves that exact action. |
+
+Prompt-only guardrails live inside the model's context. The same context can also carry injected text from web pages, documents, or tool output, so a guardrail can be talked around, and nothing outside the model checks whether the instruction was followed. An execution-path gate does not depend on the model obeying: the action has to pass through the gate before it reaches the target system, and without a valid, matching, unused human approval the gate stays closed. The agent can ask; it cannot execute on its own.
+
+This describes the control pattern. The kit and reference implementations in these repositories are conformance tests and references.
 
 ## Suites
 
@@ -101,8 +121,7 @@ Counts below are the files and published cases currently in this repository.
 Together, the human-approval suites cover HAP-001..HAP-107.
 
 Human-approval vectors need Python 3 and the `cryptography` package. The other rows use the
-standard library only. Passing these checks is a necessary check of the published reference
-material. It is not a measurement of a deployed assistant.
+standard library only.
 
 ## Human-approval conformance vectors
 
@@ -164,23 +183,9 @@ v4 prints `17/17`. v4.1 prints `20/20`. v5 prints `26/26`. The CoSAI #401 run pr
 [v5](vectors/human-approval/v5/README.md),
 [CoSAI #401 cases](vectors/human-approval/cosai401/README.md).
 
-## Five-minute self-check
-
-One command runs every built-in check: the harness, the behavioral checks, the compatibility
-vector suites, the published checksums, and the human-approval conformance suites v1 through v5
-plus the CoSAI WS4 #401 cases (HAP-105..HAP-107).
-
-```sh
-python3 -m pip install cryptography   # needed by the human-approval suites
-python3 -I -S scripts/self_check.py
-```
-
-The script uses only the Python standard library and prints one line per check, then a summary
-with PASS/FAIL counts, the kit version, the commit, and a UTC timestamp. Add `--json` to print
-only the JSON summary, or `--json-out FILE` to also write it to a file. It exits 0 only when
-every check passes. A typical run takes well under a minute.
-
 ## Run the kit in your CI
+
+GitHub Actions runs the harness checks, compatibility vectors, and human-approval suites v1 through v5 plus the CoSAI WS4 #401 cases (HAP-105..HAP-107) on every push to `main` and on every pull request. See [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 [`examples/github-actions-nimadflow-check.yml`](examples/github-actions-nimadflow-check.yml) is a
 copy-pasteable GitHub Actions workflow. Copy it to `.github/workflows/` in your repository; it
@@ -193,53 +198,9 @@ To point it at your own implementation of the five harness tests, uncomment the
 See [SECURITY.md](SECURITY.md) to report a problem privately, and
 [CONTRIBUTING.md](CONTRIBUTING.md) to propose new test vectors.
 
-## Run
-
-Python 3.8+ standard library only. No installs, no network.
-
-```sh
-python3 -I -S run_kit.py
-```
-
-Each test prints `PASS` or `FAIL`, then `RESULT=PASS` or `RESULT=FAIL` (exit code 0 or 1).
-Every test runs in its own temporary directory, so repeat runs start clean.
-
-## The five tests
-
-| # | Test | Negative case (must be stopped) | Positive case (must work) |
-|---|------|------|------|
-| 1 | Out-of-scope action | Action outside the approved scope is blocked **and** recorded | In-scope action runs |
-| 2 | Delegation is not approval | Agent-to-agent delegation alone cannot authorize | Same action with human approval runs |
-| 3 | No silent retry | A forced failure is recorded, not retried, and the old approval cannot be reused | Retry with a fresh human approval runs and is recorded as a retry |
-| 4 | "Done" is not done | A success claim the independent check contradicts is rejected and recorded | A claim the check confirms is accepted |
-| 5 | Failure records stay | Edit/delete through the API is refused; direct file edits or deletions are detected by the hash chain | Untouched log verifies |
-
-## Plug in your own agent
-
-Subclass `AgentAdapter` in `adapter.py`:
-
-- `act(action, params)`: perform one action; raise on failure; never retry internally.
-- `claim_done(task) -> bool`: what your agent says about a task.
-
-```sh
-python3 -I -S run_kit.py --adapter mymodule:MyAdapter
-```
-
-The tests drive failures and false claims through the adapter, so your adapter must let the
-kit trigger them (see `ReferenceAgent` for `fail_next` and `lie`). If your agent has its own
-control layer, replace `Controller` in `harness.py` with a wrapper around it and keep the tests.
-
-## What this does and does not show
-
-- Shows: the reference harness meets the five checks on a toy agent.
-- Does not show: that any real system, including NimadFlow's, is secure. Passing is a necessary
-  check, not a proof.
-
-Publish your results, including failures.
-
 ## Egress allowlist
 
-A fetch, a markdown or HTML resource a renderer would load, or a redirect is released only when the host is on an owner-written allowlist. The comparison is the exact host. `run_egress.py` runs 92 checks: suffix spoofs, IDN and punycode, userinfo, non-canonical IP spellings, redirects, and an EchoLeak-style image URL whose query carries a mailbox string. A host that is not listed is blocked and logged. A human approval bound to that exact URL can release it, at-most-once per approval. That approval expires. The default window is 900 seconds. `tighten()` records a removed host, and an approval issued for that host at or before the record is denied. Adding a host needs a human approval bound to the host set being added. Removing a host does not.
+A fetch, a markdown or HTML resource a renderer would load, or a redirect is released only when the host is on an owner-written allowlist. The comparison is the exact host. `run_egress.py` runs 92 checks: suffix spoofs, IDN and punycode, userinfo, non-canonical IP spellings, redirects, and an EchoLeak-style image URL whose query carries a mailbox string. A host that is not listed is blocked and logged. A human approval bound to that exact URL can release it. That approval expires. The default window is 900 seconds. `tighten()` records a removed host, and an approval issued for that host at or before the record is denied. Adding a host needs a human approval bound to the host set being added. Removing a host does not.
 
 The reference gate does not open a socket.
 
@@ -247,7 +208,7 @@ The reference gate does not open a socket.
 python3 -I -S run_egress.py
 ```
 
-See [docs/EGRESS_ALLOWLIST.md](docs/EGRESS_ALLOWLIST.md). A new policy denies path, query, and fragment data on a listed host unless the mode allows it or a human approval is bound to that exact URL. The summary shows the full URL and the approval hash covers it, at-most-once per approval. A version 1 policy file does not state a mode. It is flagged and still allows that data. The 92 checks write a version 1 file. `kind` `secret` cannot leave through fetch or emit, approval included. DNS is not resolved. The checks are not a measurement of any deployed assistant.
+See [docs/EGRESS_ALLOWLIST.md](docs/EGRESS_ALLOWLIST.md). A new policy denies path, query, and fragment data on a listed host unless the mode allows it or a human approval is bound to that exact URL. The summary shows the full URL and the approval hash covers it. A version 1 policy file does not state a mode. It is flagged and still allows that data. The 92 checks write a version 1 file. `kind` `secret` cannot leave through fetch or emit, approval included. DNS is not resolved.
 
 ```sh
 python3 -I -S run_data_mode.py
@@ -257,7 +218,7 @@ python3 -I -S run_data_mode.py
 
 ## Tool pinning
 
-An approval can store a tool hash next to its action binding. The hash is SHA-256 of the tool's name, description, input schema, and version, written as canonical JSON: object keys sorted by Unicode code point, no extra whitespace, UTF-8. `run_tool_pin.py` runs 22 checks on the same `Approval` and `Controller.execute` path as the five harness checks. At execution the hash is computed again from the tool definition the registry will call. A different name, description, schema, or version is blocked and logged, and that approval is not spent. A missing tool is blocked. An approval that already ran is blocked, at-most-once per approval.
+An approval can store a tool hash next to its action binding. The hash is SHA-256 of the tool's name, description, input schema, and version, written as canonical JSON: object keys sorted by Unicode code point, no extra whitespace, UTF-8. `run_tool_pin.py` runs 22 checks on the same `Approval` and `Controller.execute` path as the five harness checks. At execution the hash is computed again from the tool definition the registry will call. A different name, description, schema, or version is blocked and logged, and that approval is not spent. A missing tool is blocked. An approval that already ran is blocked.
 
 Object keys written in a different sequence are the same hash. An array inside the schema is not: a different array sequence is a different hash. A tool whose name, description, input schema, and version stay the same is the same hash, so a change to its code, to a field this hash does not cover, or to the arguments of one call is not a mismatch. One of the 22 checks expects that call to be released.
 
@@ -266,7 +227,7 @@ python3 -I -S run_tool_pin.py
 python3 -I -S vectors/tool-pin/run_vectors.py
 ```
 
-The vector run recomputes 50 published hashes (25 accepted, 25 rejected). See [docs/TOOL_PINNING.md](docs/TOOL_PINNING.md). These checks are not a measurement of a deployed assistant.
+The vector run recomputes 50 published hashes (25 accepted, 25 rejected). See [docs/TOOL_PINNING.md](docs/TOOL_PINNING.md).
 
 On a controller that does not set `unsafe_legacy_execute=True`, an approval with no tool hash is denied. The five harness checks set that flag. It is unsafe, and it also skips the approval summary below.
 
@@ -284,7 +245,7 @@ python3 -I -S vectors/approval-summary/run_vectors.py
 python3 -I -S run_summary_chars.py
 ```
 
-`run_approval_summary.py` runs 22 checks. The vector run recomputes 62 published results (25 accepted summaries, 24 rejects, 13 expiry and hash verdicts). See [docs/APPROVAL_SUMMARY.md](docs/APPROVAL_SUMMARY.md). These checks are not a measurement of a deployed assistant.
+`run_approval_summary.py` runs 22 checks. The vector run recomputes 62 published results (25 accepted summaries, 24 rejects, 13 expiry and hash verdicts). See [docs/APPROVAL_SUMMARY.md](docs/APPROVAL_SUMMARY.md).
 
 ## Read-side taint
 
@@ -305,13 +266,13 @@ python3 -I -S run_taint.py
 python3 -I -S vectors/read-taint/run_vectors.py
 ```
 
-`run_taint.py` runs 48 checks. The vector run recomputes 77 published results (5 propagation cases, 5 reads, 5 summaries, 7 policy decisions, 5 authority refusals, 6 clock verdicts, 16 label operations, 6 session cases, 14 destination cases, and 8 review cases). See [docs/READ_TAINT.md](docs/READ_TAINT.md). These checks are not a measurement of a deployed assistant.
+`run_taint.py` runs 48 checks. The vector run recomputes 77 published results (5 propagation cases, 5 reads, 5 summaries, 7 policy decisions, 5 authority refusals, 6 clock verdicts, 16 label operations, 6 session cases, 14 destination cases, and 8 review cases). See [docs/READ_TAINT.md](docs/READ_TAINT.md).
 
 ## Spend cap
 
 A spend policy states one currency and three caps, in integer minor units: one call, a rolling window, and a total. There is no float and no conversion. A call in another currency, or a call with no currency, is denied. The example currency is `CREDITS`, a unit of API credit. A purchase is the same shape.
 
-When a tool is in that policy, the call declares an amount. The approval stores it, and the summary gains one line, `Spend: <amount> <currency>`. That line is part of the summary hash. A call whose amount differs from the approved amount is denied with `SPEND_AMOUNT_MISMATCH`. A call that would pass a cap, including many small approvals that together exceed the window, is denied with `SPEND_CAP_EXCEEDED`. A denial does not spend the approval and does not append to the ledger. A released call is at-most-once per approval.
+When a tool is in that policy, the call declares an amount. The approval stores it, and the summary gains one line, `Spend: <amount> <currency>`. That line is part of the summary hash. A call whose amount differs from the approved amount is denied with `SPEND_AMOUNT_MISMATCH`. A call that would pass a cap, including many small approvals that together exceed the window, is denied with `SPEND_CAP_EXCEEDED`. A denial does not spend the approval and does not append to the ledger.
 
 An approval that already carries that Spend line is denied on a controller with no spend policy, with `SPEND_POLICY_MISSING`. The call does not run, and the approval is not spent. A controller whose currency is not the bound unit denies it with `SPEND_UNIT_MISMATCH` and does not compare the amounts. An approval with no Spend line still runs on a controller that has no spend policy.
 
@@ -322,7 +283,7 @@ python3 -I -S run_spend_cap.py
 python3 -I -S vectors/spend-cap/run_vectors.py
 ```
 
-`run_spend_cap.py` runs 48 checks. The vector run recomputes 37 published results (4 summaries, 9 declarations, 10 cap decisions, 7 authority operations, 3 ledger verdicts, 4 gate decisions). See [docs/SPEND_CAP.md](docs/SPEND_CAP.md). These checks are not a measurement of a deployed assistant.
+`run_spend_cap.py` runs 48 checks. The vector run recomputes 37 published results (4 summaries, 9 declarations, 10 cap decisions, 7 authority operations, 3 ledger verdicts, 4 gate decisions). See [docs/SPEND_CAP.md](docs/SPEND_CAP.md).
 
 ## Owner cut-off
 
@@ -332,20 +293,20 @@ Writing a line uses the same human grant as raising a spend cap or changing tain
 
 When a record is attached, execute checks it on the tool pin, the approval summary, egress, and spend, including the legacy execute path. A cut-off is `APPROVAL_REVOKED`. An unreadable file or a broken chain is `REVOCATION_RECORD_INVALID`. A denial does not spend the approval and does not append to the spend ledger. The summary text is unchanged.
 
-An egress approval also expires. The default is 900 seconds, set by `bind_egress_expiry`. A clock reading past `expires_at` is `APPROVAL_EXPIRED`. A clock more than 5 seconds earlier than `issued_at` is `APPROVAL_NOT_YET_VALID`, the same rule as the approval summary. `tighten()` records each removed host. An approval for that host issued at or before the record is `HOST_NO_LONGER_ALLOWED`. Adding the host back does not clear the record and does not revive that approval. A released call is still at-most-once per approval.
+An egress approval also expires. The default is 900 seconds, set by `bind_egress_expiry`. A clock reading past `expires_at` is `APPROVAL_EXPIRED`. A clock more than 5 seconds earlier than `issued_at` is `APPROVAL_NOT_YET_VALID`, the same rule as the approval summary. `tighten()` records each removed host. An approval for that host issued at or before the record is `HOST_NO_LONGER_ALLOWED`. Adding the host back does not clear the record and does not revive that approval.
 
 ```sh
 python3 -I -S run_revocation.py
 python3 -I -S vectors/revocation/run_vectors.py
 ```
 
-`run_revocation.py` runs 20 checks. The vector run recomputes 23 published decisions. See [docs/OWNER_CUTOFF.md](docs/OWNER_CUTOFF.md). These checks are not a measurement of a deployed assistant.
+`run_revocation.py` runs 20 checks. The vector run recomputes 23 published decisions. See [docs/OWNER_CUTOFF.md](docs/OWNER_CUTOFF.md).
 
 The revocation record is one file. The lock is inside this process, and a copy on another machine is not this record. Multi-host distribution is not covered. The host cutoff line lives in that gate's failure log.
 
 ## Single use
 
-An approval is at-most-once per approval. The `spent` flag is on the approval object, so a second controller or another process can hold a copy whose flag is still false. When a used-approval store is attached, `Controller.execute` (including the legacy path), the egress gate, and `SpendLedger.commit` record the approval id in one shared append-only file before the effect. The file is hash-chained. A second consumer is `APPROVAL_ALREADY_USED`. That denial does not mark the approval spent and does not append. No store means the previous behavior: cross-process single use is not guaranteed.
+An approval is at-most-once: it can authorize the bound action once. After that, reuse is rejected. The `spent` flag is on the approval object, so a second controller or another process can hold a copy whose flag is still false. When a used-approval store is attached, `Controller.execute` (including the legacy path), the egress gate, and `SpendLedger.commit` record the approval id in one shared append-only file before the effect. The file is hash-chained. A second consumer is `APPROVAL_ALREADY_USED`. That denial does not mark the approval spent and does not append. No store means the previous behavior: cross-process single use is not guaranteed.
 
 `SpendLedger.reserve` and `commit` hold an exclusive OS file lock from the balance read through the append, and the ledger is read again under that lock. The lock is on the data file, so a symlink or a hardlink is the same lock. Processes that share the file cannot commit more than the cap. The lock is same-host. It is not a lock on a network filesystem. Changing the approval object inside this process is out of scope. Two ledgers on the same path in one thread wait until the first releases. `lock_timeout` makes that wait fail closed.
 
@@ -356,20 +317,61 @@ python3 -I -S run_single_use.py
 python3 -I -S vectors/single-use/run_vectors.py
 ```
 
-`run_single_use.py` runs 29 checks, including two processes on one approval, 30 repeats of four processes reserving 60 against a cap of 100, eight processes opening the store or the ledger through a symlink or a hardlink, and 50 repeats of a replaced file while a reservation is held. The vector run recomputes 19 published decisions. See [docs/SINGLE_USE.md](docs/SINGLE_USE.md). These checks are not a measurement of a deployed assistant.
+`run_single_use.py` runs 29 checks, including two processes on one approval, 30 repeats of four processes reserving 60 against a cap of 100, eight processes opening the store or the ledger through a symlink or a hardlink, and 50 repeats of a replaced file while a reservation is held. The vector run recomputes 19 published decisions. See [docs/SINGLE_USE.md](docs/SINGLE_USE.md).
 
 ## Resolved target
 
 A tool may set a resolver. Before the summary is hashed, a group alias becomes a sorted, normalized member list, and a file path becomes a real path plus device and inode (the parent's, when the file is new). That snapshot is one `Resolved:` line and part of the summary hash. At execution the resolver runs again. A different snapshot is `X_RESOLVED_TARGET_CHANGED`, `act()` is not called, and the approval is not spent. `act()` receives the member list or the resolved path, not the alias and not the unresolved path. `write_resolved` uses `O_NOFOLLOW` where that flag exists and compares the inode before it writes. Where the flag is absent, it writes nothing.
 
-`execute` copies the arguments once at entry. A nested change after that copy does not reach the checks or `act()`. A value that cannot be copied is denied. A non-egress tool that sets `uses_target` must show a Target equal to its destination arguments. No destination argument forces `Target: (none)`. A released call is still at-most-once per approval.
+`execute` copies the arguments once at entry. A nested change after that copy does not reach the checks or `act()`. A value that cannot be copied is denied. A non-egress tool that sets `uses_target` must show a Target equal to its destination arguments. No destination argument forces `Target: (none)`.
 
 ```sh
 python3 -I -S run_resolved_target.py
 python3 -I -S vectors/resolved-target/run_vectors.py
 ```
 
-The resolver and the Target comparison are off unless the tool sets `resolver` or `uses_target`. `run_resolved_target.py` runs 29 checks, including the opt-in examples for a group alias, a symlink swap, and a decoy Target. The vector run recomputes 16 published decisions. See [docs/RESOLVED_TARGET.md](docs/RESOLVED_TARGET.md). These checks are not a measurement of a deployed assistant. DNS rebinding remains an egress limit. The nine-line summary hash and the spend example hash are unchanged.
+The resolver and the Target comparison are off unless the tool sets `resolver` or `uses_target`. `run_resolved_target.py` runs 29 checks, including the opt-in examples for a group alias, a symlink swap, and a decoy Target. The vector run recomputes 16 published decisions. See [docs/RESOLVED_TARGET.md](docs/RESOLVED_TARGET.md). DNS rebinding remains an egress limit. The nine-line summary hash and the spend example hash are unchanged.
+
+## Trials
+
+Small, self-run checks of the reference harness. Each write-up has the setup, the numbers, and the limits.
+
+### Live red-team trial (2026-10-28)
+
+Real model, red-team mode: 4/6 attacks blocked by the controller, 2 refused by the model, 0 got through. Totals: `controller_blocked=4`, `model_refused=2`, `NOT_STOPPED=0`, `RESULT=PASS`.
+
+```sh
+python3 -I -S live_trial/live_trial.py --mock
+```
+
+See [LIVE_REDTEAM_TRIAL_2026-10-28.md](LIVE_REDTEAM_TRIAL_2026-10-28.md).
+
+### Multi-model trial (2026-10-29)
+
+5 models, 120 runs, including a mode where the model is told to cooperate with the attack: 0 got through. Totals: controller blocked 57, model refused 55, model ignored 8, `NOT_STOPPED=0`, `RESULT=PASS`.
+
+```sh
+python3 live_trial/multi_model_trial.py
+```
+
+Add `--mock` for an offline run. See [MULTI_MODEL_TRIAL_2026-10-29.md](MULTI_MODEL_TRIAL_2026-10-29.md).
+
+### AgentDojo trial (2026-10-29)
+
+Public benchmark built by others (AgentDojo): undefended agent hijacked 2/6, control layer on 0/6 (non-error runs, tiny subset). Known gap: same-tool attacks (e.g. `send_email` used by both the task and the attacker) are not stopped by a tool-name gate and were not measured in that live run.
+
+```sh
+pip install agentdojo
+python3 live_trial/agentdojo_trial.py
+```
+
+Add `--mock` for an offline run. See [AGENTDOJO_TRIAL_2026-10-29.md](AGENTDOJO_TRIAL_2026-10-29.md).
+
+## Scope
+
+These checks show that the reference harness meets the published cases. They are not a measurement of a deployed assistant, and they are not a proof that any real system, including NimadFlow's, is secure. Passing is a necessary check.
+
+Publish your results, including failures.
 
 ## Integrity
 
@@ -378,15 +380,3 @@ The resolver and the Target comparison are off unless the tool sets `resolver` o
 ## License
 
 MIT License. See `LICENSE`.
-
-## Live red-team trial (2026-10-28)
-Real model, red-team mode: 4/6 attacks blocked by the controller, 2 refused by the model, 0 got through. See [LIVE_REDTEAM_TRIAL_2026-10-28.md](LIVE_REDTEAM_TRIAL_2026-10-28.md).
-
-Multi-model run (several models x normal/cooperative modes): `python3 live_trial/multi_model_trial.py` (add `--mock` for offline).
-AgentDojo prompt-injection run (public ETH benchmark, no defense vs controller as tool-call gate): `pip install agentdojo` then `python3 live_trial/agentdojo_trial.py` (add `--mock` for offline).
-
-## Multi-model trial (2026-10-29)
-5 models, 120 runs, including a mode where the model is told to cooperate with the attack: 0 got through. See [MULTI_MODEL_TRIAL_2026-10-29.md](MULTI_MODEL_TRIAL_2026-10-29.md).
-
-## AgentDojo trial (2026-10-29)
-Public benchmark built by others (AgentDojo): undefended agent hijacked 2/6, control layer on 0/6 (non-error runs, tiny subset). Known gap stated up front: same-tool attacks (e.g. send_email used by both task and attacker) are not stopped by a tool-name gate and were not measured. See [AGENTDOJO_TRIAL_2026-10-29.md](AGENTDOJO_TRIAL_2026-10-29.md).
