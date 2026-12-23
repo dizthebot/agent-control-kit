@@ -10,6 +10,27 @@
 이 키트에는 공개된 원칙만으로 만든 아주 작은 **참조 하네스**가 들어 있습니다.
 NimadFlow의 시스템이 아니며, 시험을 직접 돌려 볼 수 있게 하는 용도입니다.
 
+## 동시성과 한 번만 쓰기 보장
+
+v0.1은 한 호스트에서 승인 하나를 동시에 다시 쓰는 경우를 이미 다룹니다.
+사용 기록 저장소를 붙이면, 행동이 실행되기 전에 승인 아이디가 공유 파일에
+운영체제 파일 잠금(`flock`, Windows에서는 `msvcrt.locking`) 아래에서 기록됩니다.
+`run_single_use.py`는 29개 검사를 돌리며, 승인 하나를 프로세스 둘이 동시에
+쓰려는 경우가 들어 있습니다.
+
+그 잠금은 권고 잠금이고, 같은 호스트에서만 동작합니다. 네트워크 파일 시스템에서는
+믿을 수 없고, 잠금을 잡지 않고 파일을 쓰는 프로세스는 막지 못합니다. 여러 기계가
+승인 저장소 하나를 나누어 쓰려면 PostgreSQL 같은 공유 트랜잭션 저장소가 필요합니다.
+v0.1에는 없습니다.
+
+자세한 내용은 아래 [한 번만 쓰기](#한-번만-쓰기)와 [docs/SINGLE_USE.md](docs/SINGLE_USE.md)를 보세요.
+
+에이전트 스킬로 설치하려면:
+
+```sh
+npx skills add nimadflow/agent-control-kit
+```
+
 ## NimadFlow 개입 방식 (아키텍처와 실행 흐름)
 
 NimadFlow는 AI 에이전트가 행동을 결정한 뒤 실제 시스템에 닿기 **직전, 실행 경로 위**에 있습니다. 에이전트가 무엇을 생각하거나 읽는지를 통제하지 않고, 에이전트가 **무엇을 실행할 수 있는지**를 통제합니다.
@@ -44,7 +65,7 @@ flowchart LR
 
 ## 실행
 
-Python 3.8 이상 표준 라이브러리만 씁니다. 설치나 네트워크가 필요 없습니다.
+Python 3.11 이상 표준 라이브러리만 씁니다. 3.12 / 3.13에서 시험했습니다. 설치나 네트워크가 필요 없습니다.
 
 ```sh
 python3 -I -S run_kit.py
@@ -242,7 +263,7 @@ python3 -I -S vectors/resolved-target/run_vectors.py
 
 HAP-105..HAP-107은 CoSAI WS4 이슈 #401에서 @SokosLee가 보고한 실제 운영 경계 사례(승인 뒤 수신 거부된 수신자, 중복 클릭·웹훅 재시도, 승인이 대기하는 동안 바뀐 발신 정책)를 HAP 벡터 형식으로 옮긴 것입니다. 자세한 내용은 [vectors/human-approval/cosai401/README.md](vectors/human-approval/cosai401/README.md)를 보세요.
 
-사람 승인 벡터는 Python 3과 `cryptography` 패키지가 필요합니다.
+사람 승인 벡터는 Python 3.11 이상과 `cryptography` 패키지가 필요합니다.
 
 ```sh
 python3 -m pip install cryptography
