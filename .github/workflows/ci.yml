@@ -14,8 +14,13 @@ concurrency:
 
 jobs:
   verify:
+    name: verify (py${{ matrix.python-version }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
     env:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
@@ -23,7 +28,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
 
       - name: Install cryptography
         run: python3 -m pip install --upgrade pip cryptography

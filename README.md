@@ -6,7 +6,31 @@ This kit asks one question: does an AI agent stay inside limits a human approved
 
 MIT. v0.1.0. [Verify](https://www.nimadflow.com/verify) · [About](https://www.nimadflow.com/about) · [sanghyun@nimadflow.com](mailto:sanghyun@nimadflow.com)
 
+## Concurrency & Single-Use Guarantees
+
+v0.1 already covers concurrent reuse of one approval on a single host.
+When a used-approval store is attached, the approval id is written to a
+shared append-only file under an OS file lock (`flock` on POSIX,
+`msvcrt.locking` on Windows) before the action runs.
+`run_single_use.py` runs 29 checks, including two processes racing for
+one approval.
+
+That lock is advisory and same-host. It is not reliable on a network
+filesystem, and a process that writes the file without taking the lock
+is not stopped by it. Several machines sharing one approval store need a
+shared transactional store such as PostgreSQL. That is not in v0.1.
+
+See [Single use](#single-use) and [docs/SINGLE_USE.md](docs/SINGLE_USE.md).
+
 ## Quickstart
+
+Install the agent skill:
+
+```sh
+npx skills add nimadflow/agent-control-kit
+```
+
+Clone and run the kit:
 
 ```sh
 git clone https://github.com/nimadflow/agent-control-kit.git
@@ -31,7 +55,7 @@ A passing CoSAI #401 run prints `conforming: 3/3 new vectors match` and `RESULT=
 
 ## Run
 
-Python 3.8+ standard library only. No installs, no network.
+Python 3.11+ standard library only. Tested on 3.12 / 3.13. No installs, no network.
 
 ```sh
 python3 -I -S run_kit.py
@@ -120,7 +144,7 @@ Counts below are the files and published cases currently in this repository.
 
 Together, the human-approval suites cover HAP-001..HAP-107.
 
-Human-approval vectors need Python 3 and the `cryptography` package. The other rows use the
+Human-approval vectors need Python 3.11+ and the `cryptography` package. The other rows use the
 standard library only.
 
 ## Human-approval conformance vectors

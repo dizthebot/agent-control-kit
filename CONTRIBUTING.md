@@ -5,7 +5,7 @@ For security problems, follow [SECURITY.md](SECURITY.md) instead of opening a pu
 
 ## Local checks
 
-Python 3.8 or newer. The human-approval suites also need `cryptography`:
+Python 3.11 or newer. The human-approval suites also need `cryptography`:
 
 ```sh
 python3 -m pip install cryptography
