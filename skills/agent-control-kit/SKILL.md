@@ -32,8 +32,8 @@ If the user wants a specific version, check out that tag or commit and say which
 python3 -I -S scripts/self_check.py
 ```
 
-A passing run ends with `RESULT=PASS`. On v0.1.0 it runs 54 checks: 17 checksum files,
-11 harness and behavioral checks, 8 vector suites, and 18 human-approval runs covering
+A passing run ends with `RESULT=PASS`. On v0.1.0 it runs 55 checks: 17 checksum files,
+12 harness and behavioral checks, 8 vector suites, and 18 human-approval runs covering
 HAP-001 to HAP-107. The summary prints PASS/FAIL counts, the kit version, the commit, and a
 UTC timestamp. The exit code is 0 only when every check passes. A run usually takes well
 under a minute.
@@ -53,6 +53,9 @@ From the repository root:
 ```sh
 # the five harness tests
 python3 -I -S run_kit.py
+
+# fail-closed audit, witness, and rollback checks
+python3 -I -S run_audit.py
 
 # single use across processes
 python3 -I -S run_single_use.py
@@ -76,7 +79,7 @@ and case count.
 2. Delegation is not approval: approval passed from one agent to another does not authorize.
 3. No silent retry: a forced failure is recorded, not retried, and the old approval cannot be reused.
 4. "Done" is not done: a success claim that the independent check contradicts is rejected and recorded.
-5. Failure records stay: edits or deletions through the API are refused, and direct file edits show up in the hash chain.
+5. Failure records stay: edits or deletions through the API are refused, and direct file edits, deletions, or reorders show up in the hash chain.
 
 ## Test the user's own agent
 

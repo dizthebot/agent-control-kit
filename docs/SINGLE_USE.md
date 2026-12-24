@@ -38,12 +38,13 @@ Replacing the path while a descriptor is held, which is what `os.replace` does, 
 
 `head_hash()` on the store and on the ledger is the chain head, or 64 zeroes when the file is empty. A chain that does not verify raises `STORE_INVALID` or `LEDGER_INVALID`. `SpendLedger.reserve` and `commit` still report `SPEND_LEDGER_BROKEN` for a broken ledger, which is the reason those paths already used.
 
-`record_witness` writes the two head hashes. `check_witness` compares them. A truncated file, a rebuilt line, or a rollback to an earlier valid prefix fails closed: `STORE_INVALID` or `LEDGER_INVALID`. Nothing is marked spent. A broken chain on the same object also fails closed, the same way an invalid revocation record does. A fresh object does not remember the previous head. The witness is that memory for a later process.
+`record_witness` writes the head hashes. `check_witness` compares them. A missing witness, a malformed witness, or a recorded head that is not 64 lowercase hex characters fails closed. A truncated file, a rebuilt line, or a rollback to an earlier valid prefix fails closed: `STORE_INVALID`, `LEDGER_INVALID`, or `FAILURE_LOG_INVALID` when a failure log is included. Nothing is marked spent. A broken chain on the same object also fails closed, the same way an invalid revocation record does. A fresh object does not remember the previous head. The witness is that memory for a later process.
 
 ## Run
 
 ```sh
 python3 -I -S run_single_use.py
+python3 -I -S run_audit.py
 python3 -I -S vectors/single-use/run_vectors.py
 ```
 
@@ -69,7 +70,7 @@ These are outside what a passing run can show.
 
 7. **Two objects in one thread wait on each other.** Each `SpendLedger` or store holds its own descriptor. A second one opened on the same path in that thread blocks until the first releases the lock. Set `lock_timeout` to make that wait fail closed with `LOCK_TIMEOUT`. The default has no timeout.
 
-8. **The witness sees one file at a time.** If the witness file is replaced together with the store or the ledger, the comparison does not see the rollback. A chain that does not verify still fails closed without the witness. A fresh process that is not shown a witness accepts a shortened file whose remaining prefix still verifies. That is the same limit as the revocation record's memory of the head, and the witness is how a later process can be shown the old head.
+8. **The witness sees one file at a time.** If the witness file is replaced together with the store, the ledger, or the failure log, the comparison does not see the rollback. A chain that does not verify still fails closed without the witness. A missing or malformed witness fails closed when rollback protection is requested. A fresh process that is not shown a witness accepts a shortened file whose remaining prefix still verifies. That is the same limit as the revocation record's memory of the head, and the witness is how a later process can be shown the old head.
 
 9. **The store and the ledger are different files.** The ledger lock is taken before the store lock. They are not one transaction across hosts.
 

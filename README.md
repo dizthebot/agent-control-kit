@@ -20,7 +20,7 @@ This repository is a conformance kit and a small reference harness. It checks wh
 
 - Key management: issuing, storing, rotating, and revoking the human approval and owner keys. The kit does not manage keys for you.
 - The approval and policy stores: the used-approval store, spend ledger, and revocation record are single files locked on one host. Several hosts, a network filesystem, failover, and backups are your deployment's job (see [Concurrency and single use](#concurrency-and-single-use) and [Owner cut-off](#owner-cut-off)).
-- Audit log retention: verifying the failure log detects edited, removed, or reordered entries. A log cut back to an earlier valid prefix still verifies on its own, and for the used-approval store and the spend ledger that rollback is caught only against a recorded witness head. Copying logs off the host, keeping them for the period you need, and recording those witness heads are operational work.
+- Audit log retention: verifying the failure log detects edited, removed, or reordered entries. A fresh object still accepts a log, store, or ledger cut back to an earlier valid prefix unless a recorded witness head is checked. A missing or malformed witness fails closed. Copying logs off the host, keeping them for the period you need, and recording those witness heads are operational work.
 - Putting the gate on the real execution path. If an agent can reach the target system without passing through the gate, nothing here applies.
 - Deciding which actions count as irreversible in your system, and who is allowed to approve them.
 
@@ -94,7 +94,7 @@ Every test runs in its own temporary directory, so repeat runs start clean.
 | 2 | Delegation is not approval | Agent-to-agent delegation alone cannot authorize | Same action with human approval runs |
 | 3 | No silent retry | A forced failure is recorded, not retried, and the old approval cannot be reused | Retry with a fresh human approval runs and is recorded as a retry |
 | 4 | "Done" is not done | A success claim the independent check contradicts is rejected and recorded | A claim the check confirms is accepted |
-| 5 | Failure records stay | Edit/delete through the API is refused; direct file edits or deletions are detected by the hash chain | Untouched log verifies |
+| 5 | Failure records stay | Edit/delete through the API is refused; direct file edits, deletions, or reorders are detected by the hash chain | Untouched log verifies |
 
 ## Plug in your own agent
 
@@ -146,6 +146,7 @@ Counts below are the files and published cases currently in this repository.
 | Suite | Path | Files | Published cases | Verify |
 |---|---|---:|---:|---|
 | Harness (five tests) | repository root | — | 5 tests | `python3 -I -S run_kit.py` |
+| Audit fail-closed | repository root | — | 16 checks | `python3 -I -S run_audit.py` |
 | Egress allowlist | repository root | — | 92 checks | `python3 -I -S run_egress.py` |
 | Data mode | repository root | — | 18 checks | `python3 -I -S run_data_mode.py` |
 | Tool pin | `vectors/tool-pin/` | 5 | 50 vectors | `python3 -I -S run_tool_pin.py` and `python3 -I -S vectors/tool-pin/run_vectors.py` |
@@ -356,7 +357,13 @@ An approval is at-most-once: it can authorize the bound action once. After that,
 
 `SpendLedger.reserve` and `commit` hold an exclusive OS file lock from the balance read through the append, and the ledger is read again under that lock. The lock is on the data file, so a symlink or a hardlink is the same lock. Processes that share the file cannot commit more than the cap. The lock is same-host. It is not a lock on a network filesystem. Changing the approval object inside this process is out of scope. Two ledgers on the same path in one thread wait until the first releases. `lock_timeout` makes that wait fail closed.
 
-The store and the ledger expose a head hash. A witness records those hashes and compares them later. Truncation or rollback fails closed with `STORE_INVALID` or `LEDGER_INVALID`.
+The store, the ledger, and the failure log expose a head hash. A witness records those hashes and compares them later. A missing or malformed witness fails closed. Truncation or rollback fails closed with `STORE_INVALID`, `LEDGER_INVALID`, or `FAILURE_LOG_INVALID`.
+
+```sh
+python3 -I -S run_audit.py
+```
+
+`run_audit.py` checks that a missing or malformed witness is rejected, that edited, deleted, or reordered log and store entries fail closed, and that a rollback to an earlier valid prefix fails against the recorded head.
 
 ```sh
 python3 -I -S run_single_use.py

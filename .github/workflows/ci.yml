@@ -73,6 +73,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I -S run_kit.py
+          python3 -I -S run_audit.py
           python3 -I -S run_egress.py
           python3 -I -S run_data_mode.py
           python3 -I -S run_tool_pin.py

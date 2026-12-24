@@ -19,7 +19,9 @@ A broken chain is STORE_INVALID. edit and delete raise. The memory of
 the head on this object matches revocation: after this object has read
 the chain, a rewritten file is STORE_INVALID. A fresh object does not
 share that memory. record_witness and check_witness keep a head hash so
-a later process can see truncation or rollback. A mismatch fails closed.
+a later process can see truncation or rollback. A missing or malformed
+witness, including a recorded head that is not 64 lowercase hex
+characters, fails closed. A mismatch fails closed.
 
 The first consume, head_hash, or verify reads the file and checks the
 whole chain. After that, this object keeps the head hash, the used
@@ -48,6 +50,7 @@ STORE_INVALID = "STORE_INVALID"
 LEDGER_INVALID = "LEDGER_INVALID"
 APPROVAL_ALREADY_USED = "APPROVAL_ALREADY_USED"
 USED_STORE_IS_APPEND_ONLY = "USED_STORE_IS_APPEND_ONLY"
+FAILURE_LOG_INVALID = "FAILURE_LOG_INVALID"
 
 
 class UsedStoreError(Exception):
@@ -411,24 +414,36 @@ def _component_head(component, invalid):
     return digest
 
 
-def record_witness(path, store=None, ledger=None):
+def _witness_invalid(store, ledger, log):
+    if store is not None:
+        return STORE_INVALID
+    if ledger is not None:
+        return LEDGER_INVALID
+    if log is not None:
+        return FAILURE_LOG_INVALID
+    return STORE_INVALID
+
+
+def record_witness(path, store=None, ledger=None, log=None):
     """Write the current head hashes. A bad chain writes nothing.
 
-    store and ledger are objects with head_hash(). A missing object is
-    recorded as null. At least one is required. Truncation is not visible
-    until a later check_witness.
+    store, ledger, and log are objects with head_hash(). A missing object
+    is recorded as null. At least one is required. Truncation is not
+    visible until a later check_witness.
     """
-    if _tainted(path, store, ledger):
+    if _tainted(path, store, ledger, log):
         from taint import TAINT_NOT_AUTHORITY, TaintError
         raise TaintError(TAINT_NOT_AUTHORITY)
     if type(path) is not str or path == "":
-        raise WitnessError(STORE_INVALID)
-    if store is None and ledger is None:
+        raise WitnessError(_witness_invalid(store, ledger, log))
+    if store is None and ledger is None and log is None:
         raise WitnessError(STORE_INVALID)
     body = {
         "ledger": _component_head(ledger, LEDGER_INVALID),
         "store": _component_head(store, STORE_INVALID),
     }
+    if log is not None:
+        body["log"] = _component_head(log, FAILURE_LOG_INVALID)
     text = json.dumps(body, sort_keys=True) + "\n"
     tmp = "%s.tmp.%d" % (path, os.getpid())
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
@@ -450,39 +465,43 @@ def record_witness(path, store=None, ledger=None):
     return body
 
 
-def check_witness(path, store=None, ledger=None):
+def check_witness(path, store=None, ledger=None, log=None):
     """Compare head hashes to a recorded witness. Fail closed.
 
-    A store mismatch, an unreadable witness, or a store chain that does
-    not verify is STORE_INVALID. A ledger mismatch or a ledger chain that
-    does not verify is LEDGER_INVALID. Nothing is marked spent.
+    A missing witness, a malformed witness, a recorded head that is not
+    64 lowercase hex characters, a chain that does not verify, or a head
+    that no longer matches is rejected. A store mismatch is STORE_INVALID.
+    A ledger mismatch is LEDGER_INVALID. A failure-log mismatch is
+    FAILURE_LOG_INVALID. Nothing is marked spent.
     """
-    if _tainted(path, store, ledger):
+    if _tainted(path, store, ledger, log):
         from taint import TAINT_NOT_AUTHORITY, TaintError
         raise TaintError(TAINT_NOT_AUTHORITY)
+    invalid = _witness_invalid(store, ledger, log)
     if type(path) is not str or path == "":
-        if store is not None:
-            raise WitnessError(STORE_INVALID)
-        raise WitnessError(LEDGER_INVALID)
-    if store is None and ledger is None:
+        raise WitnessError(invalid)
+    if store is None and ledger is None and log is None:
         raise WitnessError(STORE_INVALID)
     try:
         with open(path, encoding="utf-8") as handle:
             recorded = json.loads(handle.read())
     except (OSError, UnicodeError, ValueError):
-        if store is not None:
-            raise WitnessError(STORE_INVALID)
-        raise WitnessError(LEDGER_INVALID)
+        raise WitnessError(invalid)
     if type(recorded) is not dict:
-        if store is not None:
-            raise WitnessError(STORE_INVALID)
-        raise WitnessError(LEDGER_INVALID)
+        raise WitnessError(invalid)
     if store is not None:
+        recorded_head = recorded.get("store")
         current = _component_head(store, STORE_INVALID)
-        if recorded.get("store") != current:
+        if not _hex64(recorded_head) or recorded_head != current:
             raise WitnessError(STORE_INVALID)
     if ledger is not None:
+        recorded_head = recorded.get("ledger")
         current = _component_head(ledger, LEDGER_INVALID)
-        if recorded.get("ledger") != current:
+        if not _hex64(recorded_head) or recorded_head != current:
             raise WitnessError(LEDGER_INVALID)
+    if log is not None:
+        recorded_head = recorded.get("log")
+        current = _component_head(log, FAILURE_LOG_INVALID)
+        if not _hex64(recorded_head) or recorded_head != current:
+            raise WitnessError(FAILURE_LOG_INVALID)
     return True

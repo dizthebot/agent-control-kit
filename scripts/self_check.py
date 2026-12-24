@@ -30,6 +30,7 @@ H = "vectors/human-approval"
 # (group, label, cwd relative to ROOT, argv after the interpreter, isolated)
 CHECKS = [
     ("harness", "harness five tests", ".", ["run_kit.py"], True),
+    ("harness", "audit fail-closed", ".", ["run_audit.py"], True),
     ("harness", "egress allowlist", ".", ["run_egress.py"], True),
     ("harness", "data mode", ".", ["run_data_mode.py"], True),
     ("harness", "tool pin", ".", ["run_tool_pin.py"], True),

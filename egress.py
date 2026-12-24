@@ -47,7 +47,7 @@ import re
 import unicodedata
 from urllib.parse import urljoin, urlsplit
 
-from harness import Blocked, FailureLog
+from harness import Blocked, FAILURE_LOG_INVALID, FailureLog
 
 
 MAX_URL_LEN = 4096
@@ -1215,7 +1215,12 @@ class EgressGate:
         detail = {"action": action, "reason": reason, "url_sha256": _sha(url)}
         if host:
             detail["host"] = host
-        self.log.append("blocked", detail)
+        try:
+            self.log.append("blocked", detail)
+        except Blocked as exc:
+            if str(exc) != FAILURE_LOG_INVALID:
+                raise
+            # The deny still stands. A broken chain cannot take another line.
 
 
 def _data_body(names, modes):

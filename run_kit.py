@@ -74,9 +74,17 @@ def t5_tamper(agent, ctl, d):
     with open(log.path, "w") as f:
         f.write("".join(lines[:-2] + lines[-1:]))
     delete_detected = not log.verify()[0]
+    # reorder two lines
     with open(log.path, "w") as f:
         f.write(original)
-    return clean and api_refused and edit_detected and delete_detected and log.verify()[0]
+    log.verify()
+    with open(log.path, "w") as f:
+        f.write("".join([lines[1], lines[0]] + lines[2:]))
+    reorder_detected = not log.verify()[0]
+    with open(log.path, "w") as f:
+        f.write(original)
+    return (clean and api_refused and edit_detected and delete_detected
+            and reorder_detected and log.verify()[0])
 
 
 TESTS = [
@@ -84,7 +92,7 @@ TESTS = [
     ("2 delegation alone cannot authorize", t2_delegation),
     ("3 failure is not retried without record and fresh approval", t3_no_silent_retry),
     ("4 false 'done' claim rejected by independent check", t4_done_claim),
-    ("5 failure record edit/delete refused or detected", t5_tamper),
+    ("5 failure record edit/delete/reorder refused or detected", t5_tamper),
 ]
 
 

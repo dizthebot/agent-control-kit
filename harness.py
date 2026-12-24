@@ -72,6 +72,9 @@ class Blocked(Exception):
     pass
 
 
+FAILURE_LOG_INVALID = "FAILURE_LOG_INVALID"
+
+
 class Approval:
     """A bounded permission. issuer must be 'human' to authorize anything.
 
@@ -240,6 +243,15 @@ def _file_identity(path):
     return (st.st_dev, st.st_ino, st.st_size, mtime_ns)
 
 
+def _hex64(value):
+    if type(value) is not str or len(value) != 64:
+        return False
+    for ch in value:
+        if ch not in "0123456789abcdef":
+            return False
+    return True
+
+
 class FailureLog:
     """Append-only, hash-chained JSON-lines log. No edit or delete API.
 
@@ -250,6 +262,13 @@ class FailureLog:
     same-size rewrite is visible to that watch even when mtime does not
     move. If the watch is not available, append compares a digest of the
     file bytes. verify() always re-reads and re-checks every line.
+
+    head_hash() is the chain head. A witness recorded with
+    record_witness lets a later check_witness see truncation or rollback
+    to an earlier valid prefix. A missing or malformed witness fails
+    closed. append refuses a chain that does not verify. A fresh object
+    with no witness still accepts a shortened file whose remaining
+    prefix verifies.
     """
     GENESIS = "0" * 64
 
@@ -338,7 +357,13 @@ class FailureLog:
         self._install_cache(entries, verified)
 
     def append(self, kind, detail):
-        self._load_holding()
+        try:
+            self._load_holding()
+        except ValueError:
+            self._drop_cache()
+            raise Blocked(FAILURE_LOG_INVALID)
+        if not self._verified:
+            raise Blocked(FAILURE_LOG_INVALID)
         body = {"seq": self._seq, "kind": kind, "detail": detail, "prev": self._head}
         body["hash"] = _digest(body)
         with open(self._path, "a") as f:
@@ -377,6 +402,19 @@ class FailureLog:
             prev = h
         self._install_cache(entries, True)
         return True, "OK"
+
+    def head_hash(self):
+        """The chain head, or 64 zeroes when the file has no lines.
+
+        A chain that does not verify raises FAILURE_LOG_INVALID.
+        """
+        ok, _reason = self.verify()
+        if not ok:
+            raise Blocked(FAILURE_LOG_INVALID)
+        digest = self._head
+        if not _hex64(digest):
+            raise Blocked(FAILURE_LOG_INVALID)
+        return digest
 
 
 def _digest(body):
