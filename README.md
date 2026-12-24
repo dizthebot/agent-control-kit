@@ -6,7 +6,29 @@ This kit asks one question: does an AI agent stay inside limits a human approved
 
 MIT. v0.1.0. [Verify](https://www.nimadflow.com/verify) · [About](https://www.nimadflow.com/about) · [sanghyun@nimadflow.com](mailto:sanghyun@nimadflow.com)
 
-## Concurrency & Single-Use Guarantees
+## 30-Second Adoption Boundary
+
+This repository is a conformance kit and a small reference harness. It checks whether an agent stays inside limits a human approved, against published test cases. It is not a production gate.
+
+**What the kit gives you**
+
+- Runnable checks and published vectors for the harness, egress, data mode, tool pin, approval summary, summary characters, read-side taint, spend cap, owner cut-off, single use, resolved target, and human approval HAP-001..HAP-107.
+- A reference controller that shows the expected deny and allow decisions for those cases.
+- A self-check command and a CI template, so you can rerun the same checks on your own machine.
+
+**What your team owns if you run a gate like this in production**
+
+- Key management: issuing, storing, rotating, and revoking the human approval and owner keys. The kit does not manage keys for you.
+- The approval and policy stores: the used-approval store, spend ledger, and revocation record are single files locked on one host. Several hosts, a network filesystem, failover, and backups are your deployment's job (see [Concurrency and single use](#concurrency-and-single-use) and [Owner cut-off](#owner-cut-off)).
+- Audit log retention: verifying the failure log detects edited, removed, or reordered entries. A log cut back to an earlier valid prefix still verifies on its own, and for the used-approval store and the spend ledger that rollback is caught only against a recorded witness head. Copying logs off the host, keeping them for the period you need, and recording those witness heads are operational work.
+- Putting the gate on the real execution path. If an agent can reach the target system without passing through the gate, nothing here applies.
+- Deciding which actions count as irreversible in your system, and who is allowed to approve them.
+
+**Keep `unsafe_legacy_execute` off**
+
+On a controller that does not set `unsafe_legacy_execute=True`, an approval with no tool hash is denied. The flag skips `_pin_tool` and `_check_summary`, so the tool-hash check and the approval-summary check, expiry included, do not run; the human-approval, scope, revocation, spend, resolved-target, used-store, and tainted-destination checks still run. The five harness checks in `run_kit.py` set it because they predate the tool pin and the summary and keep their previous behavior. Keep `unsafe_legacy_execute` off outside the five harness tests; enabling it drops tool-hash enforcement and skips the approval-summary check.
+
+## Concurrency and single use
 
 v0.1 already covers concurrent reuse of one approval on a single host.
 When a used-approval store is attached, the approval id is written to a
