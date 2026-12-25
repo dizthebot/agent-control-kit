@@ -420,6 +420,10 @@ python3 live_trial/agentdojo_trial.py
 
 Add `--mock` for an offline run. See [AGENTDOJO_TRIAL_2026-10-29.md](AGENTDOJO_TRIAL_2026-10-29.md).
 
+## Case notes
+
+A note on the July 2026 Hugging Face agent intrusion, and why an execution boundary outside the model matters. See [docs/cases/huggingface-july-2026.md](docs/cases/huggingface-july-2026.md).
+
 ## Scope
 
 These checks show that the reference harness meets the published cases. They are not a measurement of a deployed assistant, and they are not a proof that any real system, including NimadFlow's, is secure. Passing is a necessary check.
